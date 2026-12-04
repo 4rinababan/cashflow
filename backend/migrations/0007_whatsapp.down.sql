@@ -1,0 +1,10 @@
+ALTER TABLE transactions DROP COLUMN IF EXISTS source;
+DROP TRIGGER IF EXISTS trg_receipt_photos_tombstone ON receipt_photos;
+DROP FUNCTION IF EXISTS receipt_photos_tombstone();
+DROP TABLE IF EXISTS receipt_object_tombstones;
+DROP TABLE IF EXISTS receipt_photos;
+DROP TABLE IF EXISTS ai_usage;
+DROP TABLE IF EXISTS whatsapp_unregistered_replies;
+DROP TABLE IF EXISTS whatsapp_sessions;
+DROP TABLE IF EXISTS whatsapp_inbound;
+DROP TABLE IF EXISTS whatsapp_links;
