@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 )
 
 // Config is the fully-resolved, validated set of settings the server needs to
@@ -81,6 +82,34 @@ type Config struct {
 	// JSON error/crash entries it scrapes from both apps' container logs
 	// (see docs/ops/production-deployment.md). Read-only from here.
 	AdminErrorLogPath string
+
+	// Kirimdev* configure the WhatsApp channel (KirimDev). WhatsApp is off
+	// unless WhatsAppEnabled() is true. KirimdevWebhookSecrets is
+	// comma-separated so a secret can be rotated with both values live.
+	KirimdevAPIKey         string
+	KirimdevPhoneNumberID  string
+	KirimdevWebhookSecrets []string
+
+	// WorkersAI* configure Cloudflare Workers AI for text/vision parsing.
+	// WorkersAIVisionEndpoint empty means "derive from WorkersAIAccountID".
+	WorkersAIAccountID      string
+	WorkersAIAPIToken       string
+	WorkersAITextModel      string
+	WorkersAIVisionModel    string
+	WorkersAIVisionEndpoint string
+
+	// R2* configure Cloudflare R2 receipt storage; see R2Enabled.
+	R2AccountID       string
+	R2AccessKeyID     string
+	R2SecretAccessKey string
+	R2Bucket          string
+
+	// WAAutopostMinConfidence is the minimum model confidence ([0,1]) for a
+	// WhatsApp entry to be posted without confirmation.
+	WAAutopostMinConfidence float64
+	// WADailyTextLimit / WADailyPhotoLimit cap WhatsApp AI calls per user/day.
+	WADailyTextLimit  int
+	WADailyPhotoLimit int
 }
 
 // Load reads and validates configuration from environment variables.
@@ -103,6 +132,21 @@ func Load() (Config, error) {
 		AdminPassword:     os.Getenv("ADMIN_PASSWORD"),
 		GaweanDatabaseURL: os.Getenv("GAWEAN_DATABASE_URL"),
 		AdminErrorLogPath: getEnv("ADMIN_ERROR_LOG_PATH", "/data/monitor/error-log.jsonl"),
+
+		KirimdevAPIKey:         os.Getenv("KIRIMDEV_API_KEY"),
+		KirimdevPhoneNumberID:  os.Getenv("KIRIMDEV_PHONE_NUMBER_ID"),
+		KirimdevWebhookSecrets: splitCSV(os.Getenv("KIRIMDEV_WEBHOOK_SECRET")),
+
+		WorkersAIAccountID:      os.Getenv("WORKERS_AI_ACCOUNT_ID"),
+		WorkersAIAPIToken:       os.Getenv("WORKERS_AI_API_TOKEN"),
+		WorkersAITextModel:      getEnv("WORKERS_AI_TEXT_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+		WorkersAIVisionModel:    getEnv("WORKERS_AI_VISION_MODEL", "@cf/meta/llama-3.2-11b-vision-instruct"),
+		WorkersAIVisionEndpoint: os.Getenv("WORKERS_AI_VISION_ENDPOINT"),
+
+		R2AccountID:       os.Getenv("R2_ACCOUNT_ID"),
+		R2AccessKeyID:     os.Getenv("R2_ACCESS_KEY_ID"),
+		R2SecretAccessKey: os.Getenv("R2_SECRET_ACCESS_KEY"),
+		R2Bucket:          os.Getenv("R2_BUCKET"),
 	}
 
 	limitRaw := getEnv("RECEIPT_SCAN_DAILY_LIMIT_PER_USER", "10")
@@ -114,6 +158,23 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("RECEIPT_SCAN_DAILY_LIMIT_PER_USER must be positive, got %d", limit)
 	}
 	cfg.ReceiptScanDailyLimitPerUser = limit
+
+	confRaw := getEnv("WA_AUTOPOST_MIN_CONFIDENCE", "0.8")
+	conf, err := strconv.ParseFloat(confRaw, 64)
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid WA_AUTOPOST_MIN_CONFIDENCE %q: %w", confRaw, err)
+	}
+	if !(conf >= 0 && conf <= 1) { // also rejects NaN
+		return Config{}, fmt.Errorf("WA_AUTOPOST_MIN_CONFIDENCE must be within [0,1], got %v", conf)
+	}
+	cfg.WAAutopostMinConfidence = conf
+
+	if cfg.WADailyTextLimit, err = positiveIntEnv("WA_DAILY_TEXT_LIMIT", "50"); err != nil {
+		return Config{}, err
+	}
+	if cfg.WADailyPhotoLimit, err = positiveIntEnv("WA_DAILY_PHOTO_LIMIT", "10"); err != nil {
+		return Config{}, err
+	}
 
 	smtpPortRaw := getEnv("SMTP_PORT", "465")
 	smtpPort, err := strconv.Atoi(smtpPortRaw)
@@ -154,4 +215,38 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// WhatsAppEnabled reports whether every setting the WhatsApp channel needs is
+// present; otherwise the feature stays off.
+func (c Config) WhatsAppEnabled() bool {
+	return c.KirimdevAPIKey != "" && c.KirimdevPhoneNumberID != "" && len(c.KirimdevWebhookSecrets) > 0
+}
+
+// R2Enabled reports whether receipt storage on Cloudflare R2 is fully configured.
+func (c Config) R2Enabled() bool {
+	return c.R2AccountID != "" && c.R2AccessKeyID != "" && c.R2SecretAccessKey != "" && c.R2Bucket != ""
+}
+
+func positiveIntEnv(key, fallback string) (int, error) {
+	raw := getEnv(key, fallback)
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s %q: %w", key, raw, err)
+	}
+	if n <= 0 {
+		return 0, fmt.Errorf("%s must be positive, got %d", key, n)
+	}
+	return n, nil
+}
+
+// splitCSV splits on commas, trims spaces and drops empty items.
+func splitCSV(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

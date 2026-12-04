@@ -133,3 +133,132 @@ func TestLoad_SMTPImplicitTLSExplicitOverrideWins(t *testing.T) {
 		}
 	})
 }
+
+const testDBURL = "postgres://user:pass@localhost:5432/db"
+
+func TestLoad_WhatsAppDisabledWithoutKeys(t *testing.T) {
+	withEnv(t, map[string]string{"DATABASE_URL": testDBURL}, func() {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		if cfg.WhatsAppEnabled() {
+			t.Error("WhatsAppEnabled() = true, want false without KIRIMDEV_* keys")
+		}
+		if cfg.R2Enabled() {
+			t.Error("R2Enabled() = true, want false without R2_* keys")
+		}
+	})
+}
+
+func TestLoad_WhatsAppEnabledWithAllKeys(t *testing.T) {
+	withEnv(t, map[string]string{
+		"DATABASE_URL":             testDBURL,
+		"KIRIMDEV_API_KEY":         "k",
+		"KIRIMDEV_PHONE_NUMBER_ID": "p",
+		"KIRIMDEV_WEBHOOK_SECRET":  "s",
+	}, func() {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		if !cfg.WhatsAppEnabled() {
+			t.Error("WhatsAppEnabled() = false, want true")
+		}
+	})
+}
+
+func TestLoad_WebhookSecretsSplitAndTrimmed(t *testing.T) {
+	withEnv(t, map[string]string{
+		"DATABASE_URL":            testDBURL,
+		"KIRIMDEV_WEBHOOK_SECRET": "a, b,, ",
+	}, func() {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		want := []string{"a", "b"}
+		if len(cfg.KirimdevWebhookSecrets) != len(want) ||
+			cfg.KirimdevWebhookSecrets[0] != "a" || cfg.KirimdevWebhookSecrets[1] != "b" {
+			t.Errorf("KirimdevWebhookSecrets = %v, want %v", cfg.KirimdevWebhookSecrets, want)
+		}
+	})
+}
+
+func TestLoad_AutopostConfidenceOutOfRange(t *testing.T) {
+	for _, v := range []string{"1.5", "-0.1", "abc"} {
+		withEnv(t, map[string]string{
+			"DATABASE_URL":               testDBURL,
+			"WA_AUTOPOST_MIN_CONFIDENCE": v,
+		}, func() {
+			if _, err := Load(); err == nil {
+				t.Errorf("Load() error = nil for WA_AUTOPOST_MIN_CONFIDENCE=%q, want an error", v)
+			}
+		})
+	}
+}
+
+func TestLoad_WADefaults(t *testing.T) {
+	withEnv(t, map[string]string{"DATABASE_URL": testDBURL}, func() {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		if cfg.WAAutopostMinConfidence != 0.8 {
+			t.Errorf("WAAutopostMinConfidence = %v, want 0.8", cfg.WAAutopostMinConfidence)
+		}
+		if cfg.WADailyTextLimit != 50 {
+			t.Errorf("WADailyTextLimit = %d, want 50", cfg.WADailyTextLimit)
+		}
+		if cfg.WADailyPhotoLimit != 10 {
+			t.Errorf("WADailyPhotoLimit = %d, want 10", cfg.WADailyPhotoLimit)
+		}
+		if cfg.WorkersAITextModel != "@cf/meta/llama-3.3-70b-instruct-fp8-fast" {
+			t.Errorf("WorkersAITextModel = %q", cfg.WorkersAITextModel)
+		}
+		if cfg.WorkersAIVisionModel != "@cf/meta/llama-3.2-11b-vision-instruct" {
+			t.Errorf("WorkersAIVisionModel = %q", cfg.WorkersAIVisionModel)
+		}
+	})
+}
+
+func TestLoad_RejectsNonPositiveWALimits(t *testing.T) {
+	for _, k := range []string{"WA_DAILY_TEXT_LIMIT", "WA_DAILY_PHOTO_LIMIT"} {
+		for _, v := range []string{"0", "-3", "x"} {
+			withEnv(t, map[string]string{"DATABASE_URL": testDBURL, k: v}, func() {
+				if _, err := Load(); err == nil {
+					t.Errorf("Load() error = nil for %s=%q, want an error", k, v)
+				}
+			})
+		}
+	}
+}
+
+func TestLoad_R2EnabledNeedsAllFour(t *testing.T) {
+	full := map[string]string{
+		"DATABASE_URL":         testDBURL,
+		"R2_ACCOUNT_ID":        "a",
+		"R2_ACCESS_KEY_ID":     "b",
+		"R2_SECRET_ACCESS_KEY": "c",
+		"R2_BUCKET":            "d",
+	}
+	t.Run("all set", func(t *testing.T) {
+		withEnv(t, full, func() {
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if !cfg.R2Enabled() {
+				t.Error("R2Enabled() = false, want true")
+			}
+		})
+	})
+	t.Run("bucket only", func(t *testing.T) {
+		withEnv(t, map[string]string{"DATABASE_URL": testDBURL, "R2_BUCKET": "d"}, func() {
+			cfg, _ := Load()
+			if cfg.R2Enabled() {
+				t.Error("R2Enabled() = true with only bucket set, want false")
+			}
+		})
+	})
+}
