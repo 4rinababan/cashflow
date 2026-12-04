@@ -99,20 +99,27 @@ No feature code. Output is a short findings note that becomes part of ADR 0003 (
   func NewOpenAICompatible(name, endpoint, apiKey, model string, hc *http.Client) *OpenAICompatible // endpoint without "/chat/completions"; hc nil → 45s timeout
   func NewChain(providers ...Chat) *Chain // Chain implements Chat; tries in order while Retryable(err); returns last error
   func ExtractJSON(content string) string // moved from receipts.extractJSON, same behavior
+
+  // Task 0 finding: Workers AI's OpenAI-compatible endpoint rejects images (400, code 3030).
+  // Vision goes through the native run endpoint instead.
+  func NewWorkersAIRun(name, baseURL, apiToken, model string, hc *http.Client) *WorkersAIRun // implements Chat; baseURL without "/run"; hc nil → 45s timeout
   ```
-- Workers AI endpoint for `NewOpenAICompatible`: `https://api.cloudflare.com/client/v4/accounts/{WorkersAIAccountID}/ai/v1`.
+- Workers AI endpoint for `NewOpenAICompatible` (text): `https://api.cloudflare.com/client/v4/accounts/{WorkersAIAccountID}/ai/v1`.
+- Workers AI base for `NewWorkersAIRun` (vision): `cfg.WorkersAIVisionEndpoint` when set, else `https://api.cloudflare.com/client/v4/accounts/{WorkersAIAccountID}/ai`. Request: `POST {baseURL}/run/{model}` (model path not escaped, e.g. `/run/@cf/meta/llama-3.2-11b-vision-instruct`), Bearer token, body `{"messages":[...same message/content-array shape as OpenAICompatible...],"max_tokens":N,"temperature":T,"response_format":{"type":"json_object"}}`. Response: `{"result":{"response":"..."},"success":true,"errors":[...]}`; content = `result.response` (if `response` is a JSON object rather than a string, re-marshal it to a string). Empty content → retryable error; same `StatusError`/`ErrNotConfigured` rules as `OpenAICompatible`.
 
 - [ ] **Step 1: Write failing tests** with `httptest.Server`:
   - `TestOpenAICompatible_SendsTextAndImageParts` — request body has `model`, a system message, and a user message whose content array contains `{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}` when `ImageDataURL` is set, plain string content when not; header `Authorization: Bearer k`.
   - `TestOpenAICompatible_EmptyKeyIsNotConfigured` — no HTTP call made, `errors.Is(err, ErrNotConfigured)`.
   - `TestOpenAICompatible_StatusErrorHidesBody` — 429 response with body `secret-detail` → `*StatusError{Code:429}`, `err.Error()` does not contain `secret-detail`.
+  - `TestWorkersAIRun_PostsToRunPathAndReadsResultResponse` — request path ends `/run/@cf/meta/llama-3.2-11b-vision-instruct`, body has `response_format.type == "json_object"` and the image content part; server returns `{"result":{"response":"{\"a\":1}"},"success":true}` → `Content == "{\"a\":1}"`; a server returning `{"result":{"response":{"a":1}},"success":true}` yields the same content.
+  - `TestWorkersAIRun_StatusErrorHidesBody` — 403 with body `secret-detail` → `*StatusError{Code:403}`, message without `secret-detail`.
   - `TestChain_FallsThroughOnRetryable` — first fake returns `StatusError{Code:429}`, second returns `Response{Content:"ok"}` → `"ok"`, `Provider` of the second.
   - `TestChain_StopsOnNonRetryable` — first returns `StatusError{Code:400}` → second never called.
   - `TestExtractJSON` — move the existing cases from `receipts/scanner_test.go`.
 - [ ] **Step 2: Run** `go test ./internal/ai/ -v` → FAIL (package missing).
-- [ ] **Step 3: Implement** the four files. Port request/response structs and the empty-content/`finish_reason: length` handling from `receipts/scanner.go`.
+- [ ] **Step 3: Implement** the four files plus `backend/internal/ai/workersrun.go` (test `workersrun_test.go`). Port request/response structs and the empty-content/`finish_reason: length` handling from `receipts/scanner.go`; share the message-to-JSON conversion between the two clients.
 - [ ] **Step 4: Run** `go test ./internal/ai/ -v` → PASS.
-- [ ] **Step 5: Commit** `feat(ai): add OpenAI-compatible client and provider chain`.
+- [ ] **Step 5: Commit** `feat(ai): add OpenAI-compatible and Workers AI run clients and provider chain`.
 
 ---
 
@@ -123,10 +130,11 @@ No feature code. Output is a short findings note that becomes part of ADR 0003 (
 
 **Interfaces:**
 - Consumes: `ai.Chat`, `ai.ExtractJSON` (Task 2).
-- Produces: `func NewAIScanner(chat ai.Chat) *AIScanner` implementing the existing `receipts.Scanner`. `OpenAIScanner` is removed. `receiptSystemPrompt`, `maxCompletionTokens` (6000), `extractionTemperature` and `toDraft` stay unchanged.
-- Produces in `main.go`: `visionChain := ai.NewChain(workersVision, gemini)` and `textChain := ai.NewChain(workersText, gemini)`; `gemini` is `ai.NewOpenAICompatible("gemini", cfg.AIEndpoint, cfg.AIAPIKey, cfg.AIModel, nil)`.
+- Produces: `func NewAIScanner(chat ai.Chat) *AIScanner` implementing the existing `receipts.Scanner`. `OpenAIScanner` is removed. `maxCompletionTokens` (6000) and `extractionTemperature` stay unchanged.
+- **Amended after Task 0 Step 1** (vision models never applied the ×100 rule: 0/3; whole rupiah 2/2): `receiptSystemPrompt` asks for `total_idr` and line items' `amount_idr` as whole rupiah exactly as printed (Indonesian `.` is a thousands separator), and drops the "always times 100" wording. `toDraft` multiplies by 100 into `TotalMinor`/line `AmountMinor` (the `Draft` type and API response are unchanged). `toDraft` also normalizes: `occurred_at` = first 10 chars, kept only if it parses as `2006-01-02`, else empty; merchant trimmed of a leading `Toko :`/`Toko:` label (case-insensitive) and surrounding spaces.
+- Produces in `main.go`: `workersVision := ai.NewWorkersAIRun("workers-ai", visionBase, cfg.WorkersAIAPIToken, cfg.WorkersAIVisionModel, nil)`, `workersText := ai.NewOpenAICompatible("workers-ai", "https://api.cloudflare.com/client/v4/accounts/"+cfg.WorkersAIAccountID+"/ai/v1", cfg.WorkersAIAPIToken, cfg.WorkersAITextModel, nil)`, `visionChain := ai.NewChain(workersVision, gemini)` and `textChain := ai.NewChain(workersText, gemini)`; `gemini` is `ai.NewOpenAICompatible("gemini", cfg.AIEndpoint, cfg.AIAPIKey, cfg.AIModel, nil)`. When `cfg.WorkersAIAccountID` is empty, skip the Workers providers (chain = gemini only).
 
-- [ ] **Step 1: Update tests** in `scanner_test.go` to drive `NewAIScanner` through a fake `ai.Chat` returning canned content. Keep every existing extraction assertion, including `TestScan_IDRTotalIsMinorUnits` (`"35000"` printed → `3500000`). Add `TestAIScanner_SendsImageAsDataURL` (fake records `ImageDataURL` prefix `data:image/jpeg;base64,`).
+- [ ] **Step 1: Update tests** in `scanner_test.go` to drive `NewAIScanner` through a fake `ai.Chat` returning canned content. Keep every existing extraction assertion; update canned JSON to the `total_idr`/`amount_idr` fields. Keep `TestScan_IDRTotalIsMinorUnits` under its current name (canned `"total_idr": 35000` → `TotalMinor 3500000`). Add `TestAIScanner_SendsImageAsDataURL` (fake records `ImageDataURL` prefix `data:image/jpeg;base64,`), `TestToDraft_DateTruncatedAndValidated` (`"2026-10-13 14:05"` → `2026-10-13`; `"13/10/2026"` → empty) and `TestToDraft_StripsTokoLabel` (`"Toko : Warung Sari"` → `Warung Sari`).
 - [ ] **Step 2: Run** `go test ./internal/receipts/ -v` → FAIL.
 - [ ] **Step 3: Implement** `AIScanner.Scan` with one `Request{Messages: system + user(text, image), MaxTokens: maxCompletionTokens, Temperature: extractionTemperature}`.
 - [ ] **Step 4: Wire** both chains in `main.go`; the existing `receipts.NewService` gets `receipts.NewAIScanner(visionChain)`.
