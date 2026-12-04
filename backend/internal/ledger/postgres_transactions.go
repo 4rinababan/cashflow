@@ -20,13 +20,35 @@ func NewPostgresTransactionStore(pool *pgxpool.Pool) *PostgresTransactionStore {
 }
 
 func (s *PostgresTransactionStore) Create(ctx context.Context, t Transaction) (Transaction, error) {
-	const q = `
-		INSERT INTO transactions (workspace_id, created_by_user_id, account_id, category_id, direction, amount_minor, currency, occurred_at, note)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	if t.IdempotencyKey == "" {
+		const q = `
+			INSERT INTO transactions (workspace_id, created_by_user_id, account_id, category_id, direction, amount_minor, currency, occurred_at, note)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			RETURNING id, workspace_id, created_by_user_id, account_id, category_id, direction, amount_minor, currency, occurred_at, note, deleted_at, created_at, updated_at
+		`
+		return scanTransaction(s.pool.QueryRow(ctx, q,
+			t.WorkspaceID, t.CreatedByUserID, t.AccountID, t.CategoryID, string(t.Direction), t.AmountMinor, t.Currency, t.OccurredAt, t.Note))
+	}
+
+	// ON CONFLICT DO NOTHING + fallback SELECT, rather than read-then-insert,
+	// so two concurrent replays of the same key can't both insert.
+	const insertQ = `
+		INSERT INTO transactions (workspace_id, created_by_user_id, account_id, category_id, direction, amount_minor, currency, occurred_at, note, idempotency_key)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (workspace_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
 		RETURNING id, workspace_id, created_by_user_id, account_id, category_id, direction, amount_minor, currency, occurred_at, note, deleted_at, created_at, updated_at
 	`
-	return scanTransaction(s.pool.QueryRow(ctx, q,
-		t.WorkspaceID, t.CreatedByUserID, t.AccountID, t.CategoryID, string(t.Direction), t.AmountMinor, t.Currency, t.OccurredAt, t.Note))
+	created, err := scanTransaction(s.pool.QueryRow(ctx, insertQ,
+		t.WorkspaceID, t.CreatedByUserID, t.AccountID, t.CategoryID, string(t.Direction), t.AmountMinor, t.Currency, t.OccurredAt, t.Note, t.IdempotencyKey))
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return created, err
+	}
+
+	const existingQ = `
+		SELECT id, workspace_id, created_by_user_id, account_id, category_id, direction, amount_minor, currency, occurred_at, note, deleted_at, created_at, updated_at
+		FROM transactions WHERE workspace_id = $1 AND idempotency_key = $2
+	`
+	return scanTransaction(s.pool.QueryRow(ctx, existingQ, t.WorkspaceID, t.IdempotencyKey))
 }
 
 func (s *PostgresTransactionStore) GetByID(ctx context.Context, workspaceID, id string) (Transaction, error) {

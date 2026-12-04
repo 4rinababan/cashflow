@@ -185,6 +185,13 @@ func (s *memoryCategoryStore) HasTransactions(_ context.Context, workspaceID, id
 type memoryTransactionStore struct{ db *memoryDB }
 
 func (s *memoryTransactionStore) Create(_ context.Context, t Transaction) (Transaction, error) {
+	if t.IdempotencyKey != "" {
+		for _, existing := range s.db.transactions {
+			if existing.WorkspaceID == t.WorkspaceID && existing.IdempotencyKey == t.IdempotencyKey {
+				return existing, nil
+			}
+		}
+	}
 	t.ID = s.db.genID("txn")
 	t.CreatedAt = time.Now()
 	s.db.transactions[t.ID] = t

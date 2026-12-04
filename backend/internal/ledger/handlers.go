@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -10,6 +11,10 @@ import (
 )
 
 const dateLayout = "2006-01-02"
+
+// idempotencyKeyPattern bounds the optional client-generated Idempotency-Key
+// header on transaction creates (offline replay; see migration 0006).
+var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 
 // ----- response/request shapes -----
 
@@ -318,6 +323,12 @@ func CreateTransactionHandler(svc *Service) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		idempotencyKey := r.Header.Get("Idempotency-Key")
+		if idempotencyKey != "" && !idempotencyKeyPattern.MatchString(idempotencyKey) {
+			respondJSON(w, http.StatusBadRequest, errorBody("Idempotency-Key must be 8-64 characters of A-Z, a-z, 0-9, '-' or '_'"))
+			return
+		}
+
 		var req createTransactionRequest
 		if !decodeJSON(w, r, &req) {
 			return
@@ -337,6 +348,8 @@ func CreateTransactionHandler(svc *Service) http.HandlerFunc {
 			Currency:    req.Currency,
 			OccurredAt:  occurredAt,
 			Note:        req.Note,
+
+			IdempotencyKey: idempotencyKey,
 		})
 		if err != nil {
 			writeServiceError(w, err)

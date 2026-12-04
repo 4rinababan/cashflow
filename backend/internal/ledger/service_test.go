@@ -95,6 +95,53 @@ func TestService_DeleteAccount_FailsWhileTransactionsReferenceIt(t *testing.T) {
 	}
 }
 
+func TestService_CreateTransaction_SameIdempotencyKeyReturnsTheSameTransaction(t *testing.T) {
+	svc := newTestService()
+	ctx := context.Background()
+	a, _ := svc.CreateAccount(ctx, "ws-1", "user-1", "Cash", "IDR")
+	c, _ := svc.CreateCategory(ctx, "ws-1", "user-1", "Food", DirectionExpense)
+	in := CreateTransactionInput{
+		AccountID: a.ID, CategoryID: c.ID, Direction: DirectionExpense,
+		AmountMinor: 2500000, Currency: "IDR", OccurredAt: mustDate(t, "2026-11-17"),
+		IdempotencyKey: "0f8fad5b-d9cb-469f-a165-70867728950e",
+	}
+
+	first, err := svc.CreateTransaction(ctx, "ws-1", "user-1", in)
+	if err != nil {
+		t.Fatalf("first CreateTransaction() error = %v", err)
+	}
+	replay, err := svc.CreateTransaction(ctx, "ws-1", "user-1", in)
+	if err != nil {
+		t.Fatalf("replayed CreateTransaction() error = %v", err)
+	}
+	if replay.ID != first.ID {
+		t.Errorf("replay ID = %q, want the original %q (no duplicate)", replay.ID, first.ID)
+	}
+	if _, total, _ := svc.ListTransactions(ctx, "ws-1", TransactionFilter{}); total != 1 {
+		t.Errorf("total = %d, want 1", total)
+	}
+}
+
+func TestService_CreateTransaction_IdempotencyKeyIsScopedPerWorkspace(t *testing.T) {
+	svc := newTestService()
+	ctx := context.Background()
+	key := "shared-key-123"
+	for _, ws := range []string{"ws-a", "ws-b"} {
+		a, _ := svc.CreateAccount(ctx, ws, "user-1", "Cash", "IDR")
+		c, _ := svc.CreateCategory(ctx, ws, "user-1", "Food", DirectionExpense)
+		if _, err := svc.CreateTransaction(ctx, ws, "user-1", CreateTransactionInput{
+			AccountID: a.ID, CategoryID: c.ID, Direction: DirectionExpense,
+			AmountMinor: 1000, Currency: "IDR", OccurredAt: mustDate(t, "2026-11-17"),
+			IdempotencyKey: key,
+		}); err != nil {
+			t.Fatalf("CreateTransaction(%s) error = %v", ws, err)
+		}
+		if _, total, _ := svc.ListTransactions(ctx, ws, TransactionFilter{}); total != 1 {
+			t.Errorf("%s total = %d, want 1", ws, total)
+		}
+	}
+}
+
 func TestService_DeleteAccount_SucceedsWhenUnreferenced(t *testing.T) {
 	svc := newTestService()
 	ctx := context.Background()

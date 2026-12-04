@@ -36,6 +36,10 @@ file should be corrected.
   floating point.
 - Deleting a transaction is a soft delete (keep history for reports) unless the
   user explicitly asks for hard delete — decide the exact mechanism in Phase 3.
+- A create may carry an optional `Idempotency-Key` header (8-64 chars of
+  `A-Za-z0-9_-`). The same key in the same workspace always returns the same
+  transaction, never a duplicate — this is what lets an offline-first client
+  (the .NET MAUI app) safely replay its queued creates after reconnecting.
 
 ## Categories
 

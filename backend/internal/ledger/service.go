@@ -169,6 +169,9 @@ type CreateTransactionInput struct {
 	Currency    string
 	OccurredAt  time.Time
 	Note        string
+
+	// IdempotencyKey is optional; already validated by the HTTP layer.
+	IdempotencyKey string
 }
 
 func (s *Service) CreateTransaction(ctx context.Context, workspaceID, createdByUserID string, in CreateTransactionInput) (Transaction, error) {
@@ -197,6 +200,7 @@ func (s *Service) CreateTransaction(ctx context.Context, workspaceID, createdByU
 		Currency:        currency,
 		OccurredAt:      in.OccurredAt,
 		Note:            strings.TrimSpace(in.Note),
+		IdempotencyKey:  in.IdempotencyKey,
 	})
 }
 

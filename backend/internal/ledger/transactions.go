@@ -23,6 +23,9 @@ type Transaction struct {
 	Currency        string
 	OccurredAt      time.Time
 	Note            string
+	// IdempotencyKey is optional and client-generated (offline replay); the
+	// same key within one workspace always resolves to the same transaction.
+	IdempotencyKey  string
 	DeletedAt       *time.Time
 	CreatedAt       time.Time
 	UpdatedAt       *time.Time
@@ -43,6 +46,11 @@ type TransactionFilter struct {
 // TransactionStore persists transactions, scoped by WorkspaceID like the
 // other stores. ListByWorkspace returns the page plus the total matching
 // count (for pagination), never including soft-deleted rows.
+//
+// Create, when t.IdempotencyKey is set and a transaction with that key
+// already exists in t.WorkspaceID, returns that existing transaction instead
+// of inserting a new one (deleted or not: a replay must never resurrect or
+// duplicate it).
 type TransactionStore interface {
 	Create(ctx context.Context, t Transaction) (Transaction, error)
 	GetByID(ctx context.Context, workspaceID, id string) (Transaction, error)
