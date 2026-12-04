@@ -16,5 +16,7 @@ var (
 	// ErrScanFailed is returned to the caller for any provider/parsing
 	// failure — deliberately generic so internals (API error bodies, etc.)
 	// never reach the client; the real cause is logged server-side only.
-	ErrScanFailed = errors.New("could not read the receipt; please enter it manually")
+	// ErrNotWorkspaceMember means the caller named a workspace they are not in.
+	ErrNotWorkspaceMember = errors.New("you are not a member of that workspace")
+	ErrScanFailed         = errors.New("could not read the receipt; please enter it manually")
 )

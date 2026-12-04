@@ -30,6 +30,24 @@ type Draft struct {
 	// docs/adr/0002 requires falling back gracefully, not blocking the user —
 	// it is passed through so the app can flag it for extra scrutiny.
 	Confidence float64
+	// ReceiptPhotoID is set only when the scanned photo was stored for the app
+	// to attach to the transaction it creates; empty otherwise.
+	ReceiptPhotoID string
+}
+
+// photoSource is the receiptstore source label for photos scanned in the app.
+const photoSource = "app"
+
+// PhotoSaver stores a scanned photo and returns its id. Implemented by an
+// adapter in main so this package does not import receiptstore.
+type PhotoSaver interface {
+	Save(ctx context.Context, workspaceID, userID, source string, image []byte) (string, error)
+}
+
+// MembershipChecker returns ErrNotWorkspaceMember when the user is not in the
+// workspace; any other error is an infrastructure failure.
+type MembershipChecker interface {
+	RequireMembership(ctx context.Context, workspaceID, userID string) error
 }
 
 // ScanStatus is what got recorded about one scan attempt, for rate-limiting

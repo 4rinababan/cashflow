@@ -20,6 +20,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrRateLimited):
 		respondJSON(w, http.StatusTooManyRequests, errorBody(err.Error()))
+	case errors.Is(err, ErrNotWorkspaceMember):
+		respondJSON(w, http.StatusForbidden, errorBody(err.Error()))
 	case errors.Is(err, ErrUnsupportedImage), errors.Is(err, ErrImageTooLarge):
 		respondJSON(w, http.StatusBadRequest, errorBody(err.Error()))
 	case errors.Is(err, ErrNotConfigured):

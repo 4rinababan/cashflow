@@ -3,6 +3,7 @@ package receipts
 import (
 	"io"
 	"net/http"
+	"regexp"
 
 	"cashflow-backend/internal/auth"
 )
@@ -12,6 +13,8 @@ import (
 // limit Service enforces rather than silently allowing a larger request.
 const maxUploadBytes = maxImageBytes + 64*1024
 
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
 const dateLayout = "2006-01-02"
 
 type lineItemResponse struct {
@@ -20,23 +23,25 @@ type lineItemResponse struct {
 }
 
 type draftResponse struct {
-	Merchant      string             `json:"merchant"`
-	OccurredAt    *string            `json:"occurredAt"`
-	Currency      string             `json:"currency"`
-	TotalMinor    int64              `json:"totalMinor"`
-	CategoryGuess string             `json:"categoryGuess"`
-	LineItems     []lineItemResponse `json:"lineItems"`
-	Confidence    float64            `json:"confidence"`
+	Merchant       string             `json:"merchant"`
+	OccurredAt     *string            `json:"occurredAt"`
+	Currency       string             `json:"currency"`
+	TotalMinor     int64              `json:"totalMinor"`
+	CategoryGuess  string             `json:"categoryGuess"`
+	LineItems      []lineItemResponse `json:"lineItems"`
+	Confidence     float64            `json:"confidence"`
+	ReceiptPhotoID string             `json:"receiptPhotoId,omitempty"`
 }
 
 func toDraftResponse(d Draft) draftResponse {
 	resp := draftResponse{
-		Merchant:      d.Merchant,
-		Currency:      d.Currency,
-		TotalMinor:    d.TotalMinor,
-		CategoryGuess: d.CategoryGuess,
-		Confidence:    d.Confidence,
-		LineItems:     make([]lineItemResponse, 0, len(d.LineItems)),
+		Merchant:       d.Merchant,
+		Currency:       d.Currency,
+		TotalMinor:     d.TotalMinor,
+		CategoryGuess:  d.CategoryGuess,
+		Confidence:     d.Confidence,
+		ReceiptPhotoID: d.ReceiptPhotoID,
+		LineItems:      make([]lineItemResponse, 0, len(d.LineItems)),
 	}
 	if d.OccurredAt != nil {
 		formatted := d.OccurredAt.Format(dateLayout)
@@ -66,6 +71,12 @@ func ScanHandler(svc *Service) http.HandlerFunc {
 			return
 		}
 
+		workspaceID := r.FormValue("workspaceId")
+		if workspaceID != "" && !uuidPattern.MatchString(workspaceID) {
+			respondJSON(w, http.StatusBadRequest, errorBody("workspaceId must be a valid id"))
+			return
+		}
+
 		file, header, err := r.FormFile("image")
 		if err != nil {
 			respondJSON(w, http.StatusBadRequest, errorBody(`an "image" file field is required`))
@@ -79,7 +90,7 @@ func ScanHandler(svc *Service) http.HandlerFunc {
 			return
 		}
 
-		draft, err := svc.Scan(r.Context(), userID, image, header.Header.Get("Content-Type"))
+		draft, err := svc.Scan(r.Context(), userID, workspaceID, image, header.Header.Get("Content-Type"))
 		if err != nil {
 			writeServiceError(w, err)
 			return

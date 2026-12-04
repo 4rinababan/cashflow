@@ -25,22 +25,45 @@ type Service struct {
 	store      ScanStore
 	dailyLimit int
 	now        func() time.Time
+	photos     PhotoSaver
+	members    MembershipChecker
 }
 
-func NewService(scanner Scanner, store ScanStore, dailyLimit int) *Service {
-	return &Service{scanner: scanner, store: store, dailyLimit: dailyLimit, now: time.Now}
+// Option configures optional Service collaborators.
+type Option func(*Service)
+
+// WithPhotos enables keeping the scanned photo for the app. Without it (R2
+// not configured) Scan behaves exactly as before.
+func WithPhotos(photos PhotoSaver, members MembershipChecker) Option {
+	return func(s *Service) { s.photos, s.members = photos, members }
+}
+
+func NewService(scanner Scanner, store ScanStore, dailyLimit int, opts ...Option) *Service {
+	s := &Service{scanner: scanner, store: store, dailyLimit: dailyLimit, now: time.Now}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // Scan validates the upload, enforces the per-user daily limit, and — only
 // if both pass — calls the model. It never touches the transactions ledger;
 // the caller decides whether/how to save the draft (via the existing
 // POST /transactions endpoint), per docs/adr/0002-ai-receipt-scanning.md.
-func (s *Service) Scan(ctx context.Context, userID string, image []byte, mimeType string) (Draft, error) {
+func (s *Service) Scan(ctx context.Context, userID, workspaceID string, image []byte, mimeType string) (Draft, error) {
 	if len(image) == 0 || !supportedMimeTypes[mimeType] {
 		return Draft{}, ErrUnsupportedImage
 	}
 	if len(image) > maxImageBytes {
 		return Draft{}, ErrImageTooLarge
+	}
+
+	// Membership is checked before the limit and the model call so a forbidden
+	// request costs neither an AI call nor a daily-limit slot.
+	if workspaceID != "" && s.members != nil {
+		if err := s.members.RequireMembership(ctx, workspaceID, userID); err != nil {
+			return Draft{}, err
+		}
 	}
 
 	since := s.now().Add(-24 * time.Hour)
@@ -66,6 +89,16 @@ func (s *Service) Scan(ctx context.Context, userID string, image []byte, mimeTyp
 
 	if err := s.store.Record(ctx, ScanRecord{UserID: userID, Status: ScanStatusOK}); err != nil {
 		return Draft{}, err
+	}
+
+	// Best-effort: a storage failure never fails a scan that already succeeded.
+	if workspaceID != "" && s.photos != nil {
+		id, saveErr := s.photos.Save(ctx, workspaceID, userID, photoSource, image)
+		if saveErr != nil {
+			slog.Error("receipt photo store failed", "user_id", userID, "workspace_id", workspaceID, "error", saveErr)
+		} else {
+			draft.ReceiptPhotoID = id
+		}
 	}
 
 	return draft, nil

@@ -78,6 +78,7 @@ func run() error {
 	// receiptPhotoId and the receipt URL route is not registered.
 	var photoAttacher ledger.PhotoAttacher
 	var receiptURLs ledger.ReceiptURLs
+	var receiptPhotos receipts.PhotoSaver
 	if cfg.R2Enabled() {
 		objects, err := receiptstore.NewR2ObjectStore(ctx, cfg.R2AccountID, cfg.R2AccessKeyID, cfg.R2SecretAccessKey, cfg.R2Bucket)
 		if err != nil {
@@ -86,6 +87,7 @@ func run() error {
 		photos := receiptstore.NewService(objects, receiptstore.NewPostgresStore(pool), time.Now)
 		photoAttacher = photoAttacherAdapter{photos}
 		receiptURLs = receiptURLAdapter{photos}
+		receiptPhotos = receiptPhotoSaver{photos}
 	} else {
 		slog.Warn("R2_* not fully set — receipt photos are disabled")
 	}
@@ -150,10 +152,15 @@ func run() error {
 	}
 	visionChain := ai.NewChain(visionProviders...)
 
+	var receiptOpts []receipts.Option
+	if receiptPhotos != nil {
+		receiptOpts = append(receiptOpts, receipts.WithPhotos(receiptPhotos, membershipAdapter{workspaceService}))
+	}
 	receiptService := receipts.NewService(
 		receipts.NewAIScanner(visionChain),
 		receipts.NewPostgresScanStore(pool),
 		cfg.ReceiptScanDailyLimitPerUser,
+		receiptOpts...,
 	)
 	if cfg.AIAPIKey == "" && cfg.WorkersAIAPIToken == "" {
 		slog.Warn("AI_API_KEY and WORKERS_AI_API_TOKEN not set — POST /receipts/scan will return 503 until it is configured")
@@ -235,4 +242,28 @@ func (a photoAttacherAdapter) CheckAttachable(ctx context.Context, workspaceID, 
 
 func (a photoAttacherAdapter) Attach(ctx context.Context, workspaceID, photoID, txID string) error {
 	return a.svc.Attach(ctx, workspaceID, photoID, txID)
+}
+
+// receiptPhotoSaver lets receipts depend on its own PhotoSaver interface and
+// only need the stored photo's id.
+type receiptPhotoSaver struct{ svc *receiptstore.Service }
+
+func (a receiptPhotoSaver) Save(ctx context.Context, workspaceID, userID, source string, image []byte) (string, error) {
+	photo, err := a.svc.Save(ctx, workspaceID, userID, source, image)
+	if err != nil {
+		return "", err
+	}
+	return photo.ID, nil
+}
+
+// membershipAdapter maps "not a member" to the receipts package's own error
+// (a 403); infrastructure errors pass through and fail closed as 500s.
+type membershipAdapter struct{ svc *workspaces.Service }
+
+func (a membershipAdapter) RequireMembership(ctx context.Context, workspaceID, userID string) error {
+	_, err := a.svc.RequireMembership(ctx, workspaceID, userID)
+	if errors.Is(err, workspaces.ErrNotFound) {
+		return receipts.ErrNotWorkspaceMember
+	}
+	return err
 }
