@@ -67,7 +67,7 @@ No feature code. Output is a short findings note that becomes part of ADR 0003 (
   `WAAutopostMinConfidence float64` (default `0.8`), `WADailyTextLimit int` (default `50`), `WADailyPhotoLimit int` (default `10`),
   method `func (c Config) WhatsAppEnabled() bool` (true iff `KirimdevAPIKey != "" && KirimdevPhoneNumberID != "" && len(KirimdevWebhookSecrets) > 0`),
   method `func (c Config) R2Enabled() bool`.
-  Defaults: `WORKERS_AI_TEXT_MODEL` = model chosen in Task 0 Step 2; `WORKERS_AI_VISION_MODEL` = `@cf/meta/llama-3.2-11b-vision-instruct`.
+  Defaults: `WORKERS_AI_TEXT_MODEL` = `@cf/meta/llama-3.3-70b-instruct-fp8-fast` (Task 0: 10/10 with whole-rupiah amounts); `WORKERS_AI_VISION_MODEL` = `@cf/meta/llama-3.2-11b-vision-instruct`.
 
 - [ ] **Step 1: Write failing tests** in `config_test.go`: `TestLoad_WhatsAppDisabledWithoutKeys` (`WhatsAppEnabled() == false`), `TestLoad_WebhookSecretsSplitAndTrimmed` (`"a, b"` → `[]string{"a","b"}`), `TestLoad_AutopostConfidenceOutOfRange` (`"1.5"` → error), `TestLoad_WADefaults` (`0.8`, `50`, `10`).
 - [ ] **Step 2: Run** `go test ./internal/config/ -run 'WhatsApp|Webhook|Autopost|WADefaults' -v` → FAIL.
@@ -405,7 +405,7 @@ Tables exactly as spec §7.2, with these resolutions:
   func IdempotencyKey(wamid string, index int) string // hex(sha256("wa:"+wamid+":"+index))[:64]
   ```
   `Session.LastTxIDs` maps to `whatsapp_sessions.last_tx_ids` (Task 4).
-- AI prompt (intent.go): system prompt states the JSON schema from spec §7.4 verbatim, today's date and weekday in Jakarta (`Jumat, 4 Desember 2026`), the user's display name, the category list (`name (expense|income)`), the account list, the pending draft as JSON, and the instruction "Indonesian amounts in minor units: Rp 2.000 → 200000". History turns go as chat messages. `MaxTokens` 2000, `Temperature` 0.1.
+- AI prompt (intent.go): system prompt states the JSON schema from spec §7.4 **with one change from Task 0: the model returns `amount_idr` (whole rupiah, e.g. "Rp 2.000" → `2000`) instead of `amount_minor`; the backend converts with `amount_idr * 100`** (both models mis-scaled when asked for minor units: 70b scored 3/10 vs 10/10 with whole rupiah). Prompt also carries today's date and weekday in Jakarta (`Jumat, 4 Desember 2026`), the user's display name, the category list (`name (expense|income)`), the account list, the pending draft as JSON (its amounts shown in whole rupiah). History turns go as chat messages. `MaxTokens` 2000, `Temperature` 0.1.
 - Decision rules (backend, in this order):
   1. Session expired (`ExpiresAt < now`) → reset history, pending, last tx.
   2. Literal shortcuts before AI, case-insensitive trimmed: `ya|iya|y|ok|oke|simpan` → confirm; `tidak|gak|ga|nggak|jangan` → reject; `batal|undo` → cancel last.
