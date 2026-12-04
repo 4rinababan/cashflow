@@ -28,7 +28,7 @@ func New(port string, deps Deps) *Server {
 			// its own, and a too-short WriteTimeout silently kills the
 			// connection before the handler can respond (curl saw "empty
 			// reply from server", not a clean error). 60s gives it headroom
-			// over the AI HTTP client's own 30s timeout (internal/receipts.NewOpenAIScanner).
+			// over the AI HTTP client's own 30s timeout (internal/ai provider clients).
 			WriteTimeout: 60 * time.Second,
 			IdleTimeout:  60 * time.Second,
 		},

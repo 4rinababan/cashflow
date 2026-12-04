@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cashflow-backend/internal/admin"
+	"cashflow-backend/internal/ai"
 	"cashflow-backend/internal/auth"
 	"cashflow-backend/internal/config"
 	"cashflow-backend/internal/ledger"
@@ -115,13 +116,28 @@ func run() error {
 	})
 	authService.SetBeforeDeleteAccount(workspaceService.RemoveUserFromAllWorkspaces)
 
+	// Vision chain: Workers AI first (when an account is configured), Gemini
+	// as fallback. Gemini alone when Workers AI is not configured. The text
+	// chain (Workers AI text model + Gemini) is built where it is first used.
+	gemini := ai.NewOpenAICompatible("gemini", cfg.AIEndpoint, cfg.AIAPIKey, cfg.AIModel, nil)
+	visionProviders := []ai.Chat{gemini}
+	if cfg.WorkersAIAccountID != "" {
+		visionBase := cfg.WorkersAIVisionEndpoint
+		if visionBase == "" {
+			visionBase = "https://api.cloudflare.com/client/v4/accounts/" + cfg.WorkersAIAccountID + "/ai"
+		}
+		workersVision := ai.NewWorkersAIRun("workers-ai", visionBase, cfg.WorkersAIAPIToken, cfg.WorkersAIVisionModel, nil)
+		visionProviders = []ai.Chat{workersVision, gemini}
+	}
+	visionChain := ai.NewChain(visionProviders...)
+
 	receiptService := receipts.NewService(
-		receipts.NewOpenAIScanner(cfg.AIEndpoint, cfg.AIAPIKey, cfg.AIModel, nil),
+		receipts.NewAIScanner(visionChain),
 		receipts.NewPostgresScanStore(pool),
 		cfg.ReceiptScanDailyLimitPerUser,
 	)
-	if cfg.AIAPIKey == "" {
-		slog.Warn("AI_API_KEY not set — POST /receipts/scan will return 503 until it is configured")
+	if cfg.AIAPIKey == "" && cfg.WorkersAIAPIToken == "" {
+		slog.Warn("AI_API_KEY and WORKERS_AI_API_TOKEN not set — POST /receipts/scan will return 503 until it is configured")
 	}
 
 	reportsService := reports.NewService(reports.NewPostgresStore(pool))

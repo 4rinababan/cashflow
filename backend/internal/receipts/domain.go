@@ -54,7 +54,7 @@ type ScanStore interface {
 	Record(ctx context.Context, r ScanRecord) error
 }
 
-// Scanner calls out to the AI model. OpenAIScanner is the real
+// Scanner calls out to the AI model. AIScanner is the real
 // implementation; tests use a fake so they never need a live API key.
 type Scanner interface {
 	Scan(ctx context.Context, image []byte, mimeType string) (Draft, error)

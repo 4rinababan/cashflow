@@ -2,73 +2,59 @@ package receipts
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"cashflow-backend/internal/ai"
 )
 
-func newTestScanner(t *testing.T, handler http.HandlerFunc) *OpenAIScanner {
+type fakeChat struct {
+	content string
+	err     error
+	got     ai.Request
+}
+
+func (f *fakeChat) Complete(_ context.Context, req ai.Request) (ai.Response, error) {
+	f.got = req
+	if f.err != nil {
+		return ai.Response{}, f.err
+	}
+	return ai.Response{Content: f.content, Provider: "fake"}, nil
+}
+
+func scanWith(t *testing.T, content string) (Draft, *fakeChat) {
 	t.Helper()
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-
-	return NewOpenAIScanner(server.URL, "test-api-key", "openai/gpt-oss-20b", server.Client())
+	chat := &fakeChat{content: content}
+	draft, err := NewAIScanner(chat).Scan(context.Background(), someBytes(), validJPEG)
+	if err != nil {
+		t.Fatalf("Scan() error = %v", err)
+	}
+	return draft, chat
 }
 
-func chatResponseWithContent(content string) chatCompletionsResponse {
-	return chatCompletionsResponse{Choices: []chatChoice{{
-		Message:      chatResponseMessage{Content: content},
-		FinishReason: "stop",
-	}}}
-}
-
-func TestOpenAIScanner_Scan_ReturnsErrNotConfiguredWithoutAnApiKey(t *testing.T) {
-	scanner := NewOpenAIScanner("https://example.invalid", "", "model", nil)
+func TestAIScanner_Scan_MapsNotConfiguredToErrNotConfigured(t *testing.T) {
+	scanner := NewAIScanner(&fakeChat{err: ai.ErrNotConfigured})
 	if _, err := scanner.Scan(context.Background(), someBytes(), validJPEG); !errors.Is(err, ErrNotConfigured) {
 		t.Errorf("error = %v, want ErrNotConfigured", err)
 	}
 }
 
-func TestOpenAIScanner_Scan_SendsTheExpectedRequestAndParsesTheJSONReply(t *testing.T) {
-	var gotPath, gotAuth string
-	var gotBody chatCompletionsRequest
+func TestAIScanner_Scan_SendsTheExpectedRequestAndParsesTheJSONReply(t *testing.T) {
+	content := `{"merchant":"Warung Bu Tini","occurred_at":"2026-09-01","currency":"idr","total_idr":50000,"category_guess":"Food","confidence":0.87,"line_items":[{"description":"Nasi goreng","amount_idr":30000},{"description":"Es teh","amount_idr":20000}]}`
+	draft, chat := scanWith(t, content)
 
-	scanner := newTestScanner(t, func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		gotAuth = r.Header.Get("Authorization")
-		body, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(body, &gotBody)
-
-		content := `{"merchant":"Warung Bu Tini","occurred_at":"2026-09-01","currency":"idr","total_minor":5000000,"category_guess":"Food","confidence":0.87,"line_items":[{"description":"Nasi goreng","amount_minor":3000000},{"description":"Es teh","amount_minor":2000000}]}`
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(chatResponseWithContent(content))
-	})
-
-	draft, err := scanner.Scan(context.Background(), someBytes(), validJPEG)
-	if err != nil {
-		t.Fatalf("Scan() error = %v", err)
+	if chat.got.MaxTokens != maxCompletionTokens || chat.got.Temperature != extractionTemperature {
+		t.Errorf("MaxTokens/Temperature = %d/%v", chat.got.MaxTokens, chat.got.Temperature)
 	}
-
-	if gotPath != "/chat/completions" {
-		t.Errorf("path = %q, want /chat/completions", gotPath)
+	msgs := chat.got.Messages
+	if len(msgs) != 2 || msgs[0].Role != "system" || msgs[1].Role != "user" {
+		t.Fatalf("messages = %+v, want [system, user]", msgs)
 	}
-	if gotAuth != "Bearer test-api-key" {
-		t.Errorf("Authorization header = %q, want Bearer test-api-key", gotAuth)
+	if msgs[0].Text != receiptSystemPrompt {
+		t.Errorf("system message is not the receipt prompt")
 	}
-	if gotBody.Model != "openai/gpt-oss-20b" {
-		t.Errorf("request model = %q", gotBody.Model)
-	}
-	if gotBody.MaxTokens <= 0 {
-		t.Errorf("MaxTokens = %d, want a generous positive budget (reasoning models think before answering)", gotBody.MaxTokens)
-	}
-	if len(gotBody.Messages) != 2 || gotBody.Messages[0].Role != "system" || gotBody.Messages[1].Role != "user" {
-		t.Fatalf("messages = %+v, want [system, user]", gotBody.Messages)
-	}
-
 	if draft.Merchant != "Warung Bu Tini" {
 		t.Errorf("Merchant = %q", draft.Merchant)
 	}
@@ -84,73 +70,79 @@ func TestOpenAIScanner_Scan_SendsTheExpectedRequestAndParsesTheJSONReply(t *test
 	if draft.OccurredAt == nil || !draft.OccurredAt.Equal(time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)) {
 		t.Errorf("OccurredAt = %v, want 2026-09-01", draft.OccurredAt)
 	}
-	if len(draft.LineItems) != 2 || draft.LineItems[0].Description != "Nasi goreng" {
+	if len(draft.LineItems) != 2 || draft.LineItems[0].Description != "Nasi goreng" || draft.LineItems[0].AmountMinor != 3000000 {
 		t.Errorf("LineItems = %+v", draft.LineItems)
 	}
 }
 
-func TestOpenAIScanner_Scan_ExtractsJSONEvenWithSurroundingProseOrAFence(t *testing.T) {
-	scanner := newTestScanner(t, func(w http.ResponseWriter, r *http.Request) {
-		content := "Sure, here you go:\n```json\n{\"merchant\":\"Toko Aman\",\"occurred_at\":\"2026-01-05\",\"currency\":\"IDR\",\"total_minor\":10000,\"confidence\":0.5,\"line_items\":[]}\n```"
-		_ = json.NewEncoder(w).Encode(chatResponseWithContent(content))
-	})
-
-	draft, err := scanner.Scan(context.Background(), someBytes(), validJPEG)
-	if err != nil {
-		t.Fatalf("Scan() error = %v", err)
+func TestScan_IDRTotalIsMinorUnits(t *testing.T) {
+	draft, _ := scanWith(t, `{"merchant":"X","occurred_at":"","currency":"IDR","total_idr":35000,"confidence":0.9,"line_items":[]}`)
+	if draft.TotalMinor != 3500000 {
+		t.Errorf("TotalMinor = %d, want 3500000", draft.TotalMinor)
 	}
+}
+
+func TestAIScanner_SendsImageAsDataURL(t *testing.T) {
+	_, chat := scanWith(t, `{"merchant":"X","total_idr":1}`)
+	user := chat.got.Messages[1]
+	if !strings.HasPrefix(user.ImageDataURL, "data:image/jpeg;base64,") {
+		t.Errorf("ImageDataURL = %q, want data:image/jpeg;base64, prefix", user.ImageDataURL)
+	}
+	if user.Text == "" {
+		t.Errorf("user text empty")
+	}
+}
+
+func TestAIScanner_Scan_ExtractsJSONEvenWithSurroundingProseOrAFence(t *testing.T) {
+	content := "Sure, here you go:\n```json\n{\"merchant\":\"Toko Aman\",\"occurred_at\":\"2026-01-05\",\"currency\":\"IDR\",\"total_idr\":100,\"confidence\":0.5,\"line_items\":[]}\n```"
+	draft, _ := scanWith(t, content)
 	if draft.Merchant != "Toko Aman" {
 		t.Errorf("Merchant = %q, want the model's reply parsed despite the surrounding fence/prose", draft.Merchant)
 	}
 }
 
-func TestOpenAIScanner_Scan_HandlesAnUnparseableDateGracefully(t *testing.T) {
-	scanner := newTestScanner(t, func(w http.ResponseWriter, r *http.Request) {
-		content := `{"merchant":"?","occurred_at":"","total_minor":0,"confidence":0.1,"line_items":[]}`
-		_ = json.NewEncoder(w).Encode(chatResponseWithContent(content))
-	})
-
-	draft, err := scanner.Scan(context.Background(), someBytes(), validJPEG)
-	if err != nil {
-		t.Fatalf("Scan() error = %v", err)
-	}
+func TestAIScanner_Scan_HandlesAnUnparseableDateGracefully(t *testing.T) {
+	draft, _ := scanWith(t, `{"merchant":"?","occurred_at":"","total_idr":0,"confidence":0.1,"line_items":[]}`)
 	if draft.OccurredAt != nil {
 		t.Errorf("OccurredAt = %v, want nil for an unparseable/blank date", draft.OccurredAt)
 	}
 }
 
-func TestOpenAIScanner_Scan_RejectsANonOKStatus(t *testing.T) {
-	scanner := newTestScanner(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":{"message":"invalid api key"}}`))
-	})
-
-	if _, err := scanner.Scan(context.Background(), someBytes(), validJPEG); err == nil {
-		t.Fatal("Scan() error = nil, want an error for a non-200 response")
+func TestAIScanner_Scan_PropagatesChainError(t *testing.T) {
+	boom := errors.New("boom")
+	_, err := NewAIScanner(&fakeChat{err: boom}).Scan(context.Background(), someBytes(), validJPEG)
+	if !errors.Is(err, boom) || errors.Is(err, ErrNotConfigured) {
+		t.Errorf("error = %v, want wrapped boom", err)
 	}
 }
 
-func TestOpenAIScanner_Scan_ReportsWhenTheModelRanOutOfTokensBeforeAnswering(t *testing.T) {
-	scanner := newTestScanner(t, func(w http.ResponseWriter, r *http.Request) {
-		resp := chatCompletionsResponse{Choices: []chatChoice{{
-			Message:      chatResponseMessage{Content: ""},
-			FinishReason: "length",
-		}}}
-		_ = json.NewEncoder(w).Encode(resp)
-	})
-
-	_, err := scanner.Scan(context.Background(), someBytes(), validJPEG)
+func TestAIScanner_Scan_RejectsNonJSONReply(t *testing.T) {
+	_, err := NewAIScanner(&fakeChat{content: "not json at all"}).Scan(context.Background(), someBytes(), validJPEG)
 	if err == nil {
-		t.Fatal("Scan() error = nil, want an error when the model returns empty content at finish_reason=length")
+		t.Fatal("Scan() error = nil, want parse error")
 	}
 }
 
-func TestOpenAIScanner_Scan_RejectsAResponseWithNoChoices(t *testing.T) {
-	scanner := newTestScanner(t, func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(chatCompletionsResponse{})
-	})
+func TestToDraft_DateTruncatedAndValidated(t *testing.T) {
+	d := receiptExtraction{OccurredAt: "2026-10-13 14:05"}.toDraft()
+	if d.OccurredAt == nil || !d.OccurredAt.Equal(time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("OccurredAt = %v, want 2026-10-13", d.OccurredAt)
+	}
+	if d := (receiptExtraction{OccurredAt: "13/10/2026"}).toDraft(); d.OccurredAt != nil {
+		t.Errorf("OccurredAt = %v, want nil for 13/10/2026", d.OccurredAt)
+	}
+}
 
-	if _, err := scanner.Scan(context.Background(), someBytes(), validJPEG); err == nil {
-		t.Fatal("Scan() error = nil, want an error when there are no choices")
+func TestToDraft_StripsTokoLabel(t *testing.T) {
+	cases := map[string]string{
+		"Toko : Warung Sari": "Warung Sari",
+		"toko:Warung Sari":   "Warung Sari",
+		"  TOKO :  Sari  ":   "Sari",
+		"Toko Aman":          "Toko Aman",
+	}
+	for in, want := range cases {
+		if got := (receiptExtraction{Merchant: in}).toDraft().Merchant; got != want {
+			t.Errorf("merchant %q -> %q, want %q", in, got, want)
+		}
 	}
 }
