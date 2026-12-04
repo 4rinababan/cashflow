@@ -99,11 +99,25 @@ type receiptLineItemDTO struct {
 // two-decimal fixed-point minor units the Draft and API use.
 const minorPerUnit = 100
 
+// maxIDR bounds a believable single receipt amount (one billion rupiah).
+const maxIDR = 1_000_000_000
+
+// idrToMinor converts a model-read whole-rupiah amount to minor units. Values
+// outside 1..maxIDR (zero, negative, absurdly large) are treated as illegible
+// and become 0 so the user confirms/edits the draft; they are never clamped,
+// and the bound also rules out int64 overflow.
+func idrToMinor(v int64) int64 {
+	if v < 1 || v > maxIDR {
+		return 0
+	}
+	return v * minorPerUnit
+}
+
 func (e receiptExtraction) toDraft() Draft {
 	d := Draft{
 		Merchant:      cleanMerchant(e.Merchant),
 		Currency:      strings.ToUpper(strings.TrimSpace(e.Currency)),
-		TotalMinor:    e.TotalIDR * minorPerUnit,
+		TotalMinor:    idrToMinor(e.TotalIDR),
 		CategoryGuess: e.CategoryGuess,
 		Confidence:    e.Confidence,
 	}
@@ -116,7 +130,7 @@ func (e receiptExtraction) toDraft() Draft {
 		d.OccurredAt = &parsed
 	}
 	for _, li := range e.LineItems {
-		d.LineItems = append(d.LineItems, LineItem{Description: li.Description, AmountMinor: li.AmountIDR * minorPerUnit})
+		d.LineItems = append(d.LineItems, LineItem{Description: li.Description, AmountMinor: idrToMinor(li.AmountIDR)})
 	}
 	return d
 }

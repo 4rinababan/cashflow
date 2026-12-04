@@ -3,6 +3,7 @@ package receipts
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -144,5 +145,40 @@ func TestToDraft_StripsTokoLabel(t *testing.T) {
 		if got := (receiptExtraction{Merchant: in}).toDraft().Merchant; got != want {
 			t.Errorf("merchant %q -> %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestIdrToMinor_Bounds(t *testing.T) {
+	cases := []struct{ in, want int64 }{
+		{-5, 0},
+		{0, 0},
+		{1, 100},
+		{1_000_000_000, 100_000_000_000},
+		{1_000_000_001, 0},
+		{math.MaxInt64, 0},
+		{math.MinInt64, 0},
+	}
+	for _, c := range cases {
+		if got := idrToMinor(c.in); got != c.want {
+			t.Errorf("idrToMinor(%d) = %d, want %d", c.in, got, c.want)
+		}
+	}
+}
+
+func TestToDraft_GuardsTotalAndLineItems(t *testing.T) {
+	d := receiptExtraction{TotalIDR: math.MaxInt64, LineItems: []receiptLineItemDTO{{AmountIDR: -1}, {AmountIDR: 500}}}.toDraft()
+	if d.TotalMinor != 0 || d.LineItems[0].AmountMinor != 0 || d.LineItems[1].AmountMinor != 50000 {
+		t.Errorf("draft = %+v", d)
+	}
+}
+
+func TestScan_LegacyTotalMinorIsDropped(t *testing.T) {
+	draft, _ := scanWith(t, `{"merchant":"X","total_minor":3500000}`)
+	if draft.TotalMinor != 0 {
+		t.Errorf("TotalMinor = %d, want 0 (legacy field ignored)", draft.TotalMinor)
+	}
+	draft, _ = scanWith(t, `{"merchant":"X","total_idr":35000,"total_minor":999}`)
+	if draft.TotalMinor != 3500000 {
+		t.Errorf("TotalMinor = %d, want 3500000 (total_idr wins)", draft.TotalMinor)
 	}
 }
