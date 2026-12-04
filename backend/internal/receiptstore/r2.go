@@ -33,6 +33,9 @@ func NewR2ObjectStore(ctx context.Context, accountID, accessKeyID, secretAccessK
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
 		o.BaseEndpoint = aws.String("https://" + accountID + ".r2.cloudflarestorage.com")
 		o.UsePathStyle = true
+		// R2 rejects the default CRC32 checksum trailers newer SDKs add.
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
 	return &R2ObjectStore{client: client, presign: s3.NewPresignClient(client), bucket: bucket}, nil
 }

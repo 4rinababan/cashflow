@@ -10,7 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Runs only when RECEIPTSTORE_PG_DSN points at a fully migrated database.
+// Runs only when RECEIPTSTORE_PG_DSN points at a fully migrated SCRATCH database
+// (never a shared or production one). The sweep step uses a cutoff in the year
+// 2000 so it can only catch the test row seeded with that created_at.
 // All seeded rows hang off throwaway workspaces and are removed at the end.
 func TestPostgresStore_Integration(t *testing.T) {
 	dsn := os.Getenv("RECEIPTSTORE_PG_DSN")
@@ -39,7 +41,7 @@ func TestPostgresStore_Integration(t *testing.T) {
 		c := context.Background()
 		pool.Exec(c, `DELETE FROM workspaces WHERE id = ANY($1)`, []string{ws1, ws2})
 		pool.Exec(c, `DELETE FROM users WHERE id = $1`, userID)
-		pool.Exec(c, `DELETE FROM receipt_object_tombstones WHERE object_key LIKE 'receipts/rs-it/%'`)
+		pool.Exec(c, `DELETE FROM receipt_object_tombstones WHERE object_key = ANY($1)`, []string{"receipts/rs-it/one", "receipts/rs-it/two"})
 	})
 	must(pool.QueryRow(ctx, `INSERT INTO accounts (name, currency, workspace_id, created_by_user_id) VALUES ('a','IDR',$1,$2) RETURNING id`, ws1, userID).Scan(&acc))
 	must(pool.QueryRow(ctx, `INSERT INTO categories (name, kind, workspace_id, created_by_user_id) VALUES ('c','expense',$1,$2) RETURNING id`, ws1, userID).Scan(&cat))
@@ -56,6 +58,8 @@ func TestPostgresStore_Integration(t *testing.T) {
 		return p
 	}
 	p1, p2 := mk("one"), mk("two")
+	_, err = pool.Exec(ctx, `UPDATE receipt_photos SET created_at = $2 WHERE id = $1`, p2.ID, time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
+	must(err)
 
 	// workspace isolation
 	if _, err := s.Get(ctx, ws2, p1.ID); !errors.Is(err, ErrNotFound) {
@@ -84,9 +88,9 @@ func TestPostgresStore_Integration(t *testing.T) {
 	}
 
 	// sweep path: unattached p2 deleted, attached p1 kept, tombstone created by trigger
-	n, err := s.DeleteUnattachedBefore(ctx, time.Now().Add(time.Hour))
+	n, err := s.DeleteUnattachedBefore(ctx, time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC))
 	must(err)
-	if n < 1 {
+	if n != 1 {
 		t.Fatalf("deleted %d", n)
 	}
 	if _, err := s.Get(ctx, ws1, p1.ID); err != nil {
