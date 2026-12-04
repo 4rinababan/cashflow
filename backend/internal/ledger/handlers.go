@@ -16,6 +16,10 @@ const dateLayout = "2006-01-02"
 // header on transaction creates (offline replay; see migration 0006).
 var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 
+// uuidPattern bounds receiptPhotoId at the HTTP boundary (UUID shape only; the
+// photo store still checks it exists in the workspace).
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
 // ----- response/request shapes -----
 
 type accountResponse struct {
@@ -86,6 +90,8 @@ type transactionResponse struct {
 	OccurredAt  string `json:"occurredAt"`
 	Note        string `json:"note"`
 	CreatedBy   string `json:"createdByUserId"`
+	Source      string `json:"source"`
+	HasReceipt  bool   `json:"hasReceipt"`
 }
 
 func toTransactionResponse(t Transaction) transactionResponse {
@@ -99,17 +105,20 @@ func toTransactionResponse(t Transaction) transactionResponse {
 		OccurredAt:  t.OccurredAt.Format(dateLayout),
 		Note:        t.Note,
 		CreatedBy:   t.CreatedByUserID,
+		Source:      sourceOrApp(t.Source),
+		HasReceipt:  t.HasReceipt,
 	}
 }
 
 type createTransactionRequest struct {
-	AccountID   string `json:"accountId"`
-	CategoryID  string `json:"categoryId"`
-	Direction   string `json:"direction"`
-	AmountMinor int64  `json:"amountMinor"`
-	Currency    string `json:"currency"`
-	OccurredAt  string `json:"occurredAt"`
-	Note        string `json:"note"`
+	AccountID      string `json:"accountId"`
+	CategoryID     string `json:"categoryId"`
+	Direction      string `json:"direction"`
+	AmountMinor    int64  `json:"amountMinor"`
+	Currency       string `json:"currency"`
+	OccurredAt     string `json:"occurredAt"`
+	Note           string `json:"note"`
+	ReceiptPhotoID string `json:"receiptPhotoId"`
 }
 
 type updateTransactionRequest struct {
@@ -340,14 +349,20 @@ func CreateTransactionHandler(svc *Service) http.HandlerFunc {
 			return
 		}
 
+		if req.ReceiptPhotoID != "" && !uuidPattern.MatchString(req.ReceiptPhotoID) {
+			respondJSON(w, http.StatusBadRequest, errorBody("receiptPhotoId must be a UUID"))
+			return
+		}
+
 		created, err := svc.CreateTransaction(r.Context(), workspaceID, userID, CreateTransactionInput{
-			AccountID:   req.AccountID,
-			CategoryID:  req.CategoryID,
-			Direction:   Direction(req.Direction),
-			AmountMinor: req.AmountMinor,
-			Currency:    req.Currency,
-			OccurredAt:  occurredAt,
-			Note:        req.Note,
+			AccountID:      req.AccountID,
+			CategoryID:     req.CategoryID,
+			Direction:      Direction(req.Direction),
+			AmountMinor:    req.AmountMinor,
+			Currency:       req.Currency,
+			OccurredAt:     occurredAt,
+			Note:           req.Note,
+			ReceiptPhotoID: req.ReceiptPhotoID,
 
 			IdempotencyKey: idempotencyKey,
 		})
@@ -491,5 +506,40 @@ func DeleteTransactionHandler(svc *Service) http.HandlerFunc {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func sourceOrApp(s Source) string {
+	if s == "" {
+		return string(SourceApp)
+	}
+	return string(s)
+}
+
+type receiptURLResponse struct {
+	URL       string `json:"url"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
+// ReceiptURLHandler returns a short-lived URL for a transaction's receipt
+// photo. The transaction is looked up in the caller's workspace first, so an
+// unknown, deleted or foreign transaction is a plain 404.
+func ReceiptURLHandler(svc *Service, urls ReceiptURLs) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		workspaceID, _, ok := requireWorkspace(w, r)
+		if !ok {
+			return
+		}
+		t, err := svc.GetTransaction(r.Context(), workspaceID, r.PathValue("id"))
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		url, expiresAt, err := urls.URLForTransaction(r.Context(), workspaceID, t.ID)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		respondJSON(w, http.StatusOK, receiptURLResponse{URL: url, ExpiresAt: expiresAt.UTC().Format(time.RFC3339)})
 	}
 }

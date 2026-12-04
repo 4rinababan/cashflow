@@ -22,6 +22,9 @@ type Deps struct {
 	ReceiptService   *receipts.Service
 	ReportsService   *reports.Service
 	WorkspaceService *workspaces.Service
+	// ReceiptURLs is nil when receipt storage (R2) is not configured; the
+	// receipt route is then not registered and answers 404.
+	ReceiptURLs ledger.ReceiptURLs
 	// AdminService is nil when the admin dashboard is not configured
 	// (ADMIN_USER/ADMIN_PASSWORD unset) — NewRouter skips registering
 	// /admin entirely in that case, rather than serving it unauthenticated.
@@ -88,6 +91,9 @@ func NewRouter(deps Deps) http.Handler {
 	mux.Handle("GET /workspaces/{workspaceId}/transactions/{id}", inWorkspace(ledger.GetTransactionHandler(deps.LedgerService)))
 	mux.Handle("PATCH /workspaces/{workspaceId}/transactions/{id}", inWorkspace(ledger.UpdateTransactionHandler(deps.LedgerService)))
 	mux.Handle("DELETE /workspaces/{workspaceId}/transactions/{id}", inWorkspace(ledger.DeleteTransactionHandler(deps.LedgerService)))
+	if deps.ReceiptURLs != nil {
+		mux.Handle("GET /workspaces/{workspaceId}/transactions/{id}/receipt", inWorkspace(ledger.ReceiptURLHandler(deps.LedgerService, deps.ReceiptURLs)))
+	}
 
 	mux.Handle("GET /workspaces/{workspaceId}/reports/summary", inWorkspace(reports.SummaryHandler(deps.ReportsService)))
 	mux.Handle("GET /workspaces/{workspaceId}/reports/by-category", inWorkspace(reports.ByCategoryHandler(deps.ReportsService)))

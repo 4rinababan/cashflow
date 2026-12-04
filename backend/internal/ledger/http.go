@@ -37,7 +37,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		respondJSON(w, http.StatusConflict, errorBody(err.Error()))
 	case errors.Is(err, ErrInvalidName), errors.Is(err, ErrInvalidCurrency),
 		errors.Is(err, ErrInvalidDirection), errors.Is(err, ErrInvalidAmount),
-		errors.Is(err, ErrCategoryKindMismatch):
+		errors.Is(err, ErrCategoryKindMismatch),
+		errors.Is(err, ErrInvalidSource), errors.Is(err, ErrInvalidReceiptPhoto):
 		respondJSON(w, http.StatusBadRequest, errorBody(err.Error()))
 	default:
 		respondJSON(w, http.StatusInternalServerError, errorBody("internal error"))

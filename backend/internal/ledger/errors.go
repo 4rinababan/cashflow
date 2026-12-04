@@ -15,4 +15,6 @@ var (
 	ErrAccountArchived      = errors.New("account is archived")
 	ErrCategoryArchived     = errors.New("category is archived")
 	ErrInUse                = errors.New("still referenced by transactions; archive it instead of deleting")
+	ErrInvalidSource        = errors.New("source must be app or whatsapp")
+	ErrInvalidReceiptPhoto  = errors.New("invalid receipt photo")
 )

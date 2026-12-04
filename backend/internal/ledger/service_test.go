@@ -403,3 +403,144 @@ func TestService_DeleteTransaction_IsASoftDelete(t *testing.T) {
 		t.Errorf("DeleteAccount() after soft-deleting its only transaction: error = %v, want ErrInUse", err)
 	}
 }
+
+// ----- Source and receipt photo -----
+
+func photoFixture(t *testing.T) (*Service, *memoryDB, *fakePhotoAttacher, CreateTransactionInput) {
+	t.Helper()
+	svc, db, photos := newTestServiceWithPhotos()
+	ctx := context.Background()
+	a, _ := svc.CreateAccount(ctx, "ws-1", "user-1", "Cash", "IDR")
+	c, _ := svc.CreateCategory(ctx, "ws-1", "user-1", "Food", DirectionExpense)
+	return svc, db, photos, CreateTransactionInput{
+		AccountID: a.ID, CategoryID: c.ID, Direction: DirectionExpense,
+		AmountMinor: 25000, Currency: "IDR", OccurredAt: mustDate(t, "2026-11-17"),
+	}
+}
+
+func TestCreateTransaction_DefaultsSourceToApp(t *testing.T) {
+	svc, _, _, in := photoFixture(t)
+	tx, err := svc.CreateTransaction(context.Background(), "ws-1", "user-1", in)
+	if err != nil {
+		t.Fatalf("CreateTransaction() error = %v", err)
+	}
+	if tx.Source != SourceApp {
+		t.Errorf("Source = %q, want %q", tx.Source, SourceApp)
+	}
+	in.Source = SourceWhatsApp
+	tx, _ = svc.CreateTransaction(context.Background(), "ws-1", "user-1", in)
+	if tx.Source != SourceWhatsApp {
+		t.Errorf("Source = %q, want %q", tx.Source, SourceWhatsApp)
+	}
+	in.Source = "sms"
+	if _, err := svc.CreateTransaction(context.Background(), "ws-1", "user-1", in); !errors.Is(err, ErrInvalidSource) {
+		t.Errorf("error = %v, want ErrInvalidSource", err)
+	}
+}
+
+func TestCreateTransaction_AttachesReceiptPhoto(t *testing.T) {
+	svc, _, photos, in := photoFixture(t)
+	in.ReceiptPhotoID = "photo-1"
+	tx, err := svc.CreateTransaction(context.Background(), "ws-1", "user-1", in)
+	if err != nil {
+		t.Fatalf("CreateTransaction() error = %v", err)
+	}
+	if len(photos.attaches) != 1 || photos.attaches[0] != (attachCall{"ws-1", "photo-1", tx.ID}) {
+		t.Errorf("attaches = %+v, want one call (ws-1, photo-1, %s)", photos.attaches, tx.ID)
+	}
+	if !tx.HasReceipt {
+		t.Error("HasReceipt = false, want true")
+	}
+	got, _ := svc.GetTransaction(context.Background(), "ws-1", tx.ID)
+	if !got.HasReceipt {
+		t.Error("GetTransaction HasReceipt = false, want true")
+	}
+}
+
+func TestCreateTransaction_UnattachablePhotoCreatesNothing(t *testing.T) {
+	svc, _, photos, in := photoFixture(t)
+	photos.checkErr = errors.New("already attached")
+	in.ReceiptPhotoID = "photo-1"
+	if _, err := svc.CreateTransaction(context.Background(), "ws-1", "user-1", in); !errors.Is(err, ErrInvalidReceiptPhoto) {
+		t.Fatalf("error = %v, want ErrInvalidReceiptPhoto", err)
+	}
+	if _, total, _ := svc.ListTransactions(context.Background(), "ws-1", TransactionFilter{}); total != 0 {
+		t.Errorf("total = %d, want 0 (no row created)", total)
+	}
+}
+
+func TestCreateTransaction_PhotoWithoutAttacherIsInvalid(t *testing.T) {
+	svc := newTestService()
+	ctx := context.Background()
+	a, _ := svc.CreateAccount(ctx, "ws-1", "user-1", "Cash", "IDR")
+	c, _ := svc.CreateCategory(ctx, "ws-1", "user-1", "Food", DirectionExpense)
+	_, err := svc.CreateTransaction(ctx, "ws-1", "user-1", CreateTransactionInput{
+		AccountID: a.ID, CategoryID: c.ID, Direction: DirectionExpense, AmountMinor: 1,
+		Currency: "IDR", OccurredAt: mustDate(t, "2026-11-17"), ReceiptPhotoID: "photo-1",
+	})
+	if !errors.Is(err, ErrInvalidReceiptPhoto) {
+		t.Errorf("error = %v, want ErrInvalidReceiptPhoto", err)
+	}
+}
+
+func TestCreateTransaction_IdempotentReplayDoesNotReattach(t *testing.T) {
+	svc, _, photos, in := photoFixture(t)
+	in.ReceiptPhotoID = "photo-1"
+	in.IdempotencyKey = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	first, err := svc.CreateTransaction(context.Background(), "ws-1", "user-1", in)
+	if err != nil {
+		t.Fatalf("first error = %v", err)
+	}
+	// A real photo store would now reject CheckAttachable (already attached);
+	// the replay must not depend on it.
+	photos.checkErr = errors.New("already attached")
+	replay, err := svc.CreateTransaction(context.Background(), "ws-1", "user-1", in)
+	if err != nil {
+		t.Fatalf("replay error = %v", err)
+	}
+	if replay.ID != first.ID || !replay.HasReceipt {
+		t.Errorf("replay = %+v, want same transaction with receipt", replay)
+	}
+	if len(photos.attaches) != 1 {
+		t.Errorf("Attach called %d times, want 1", len(photos.attaches))
+	}
+}
+
+func TestCreateTransaction_ReplayHealsAFailedAttach(t *testing.T) {
+	svc, _, photos, in := photoFixture(t)
+	in.ReceiptPhotoID = "photo-1"
+	in.IdempotencyKey = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	photos.attachErr = errors.New("db down")
+	if _, err := svc.CreateTransaction(context.Background(), "ws-1", "user-1", in); !errors.Is(err, photos.attachErr) {
+		t.Fatalf("first error = %v, want the attach error", err)
+	}
+	photos.attachErr = nil
+	healed, err := svc.CreateTransaction(context.Background(), "ws-1", "user-1", in)
+	if err != nil {
+		t.Fatalf("replay error = %v", err)
+	}
+	if !healed.HasReceipt || len(photos.attaches) != 2 {
+		t.Errorf("HasReceipt = %v, attaches = %d, want true and 2", healed.HasReceipt, len(photos.attaches))
+	}
+	if _, total, _ := svc.ListTransactions(context.Background(), "ws-1", TransactionFilter{}); total != 1 {
+		t.Errorf("total = %d, want 1", total)
+	}
+}
+
+func TestDeleteTransaction_RemovesPhotoAndLeavesTombstone(t *testing.T) {
+	svc, db, _, in := photoFixture(t)
+	in.ReceiptPhotoID = "photo-1"
+	tx, err := svc.CreateTransaction(context.Background(), "ws-1", "user-1", in)
+	if err != nil {
+		t.Fatalf("CreateTransaction() error = %v", err)
+	}
+	if err := svc.DeleteTransaction(context.Background(), "ws-1", tx.ID); err != nil {
+		t.Fatalf("DeleteTransaction() error = %v", err)
+	}
+	if len(db.receipts) != 0 {
+		t.Errorf("receipts = %v, want photo row removed", db.receipts)
+	}
+	if len(db.tombstones) != 1 || db.tombstones[0] != "photo-1" {
+		t.Errorf("tombstones = %v, want [photo-1]", db.tombstones)
+	}
+}

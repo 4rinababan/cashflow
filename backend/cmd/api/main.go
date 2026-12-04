@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"cashflow-backend/internal/mail"
 	"cashflow-backend/internal/platform/db"
 	"cashflow-backend/internal/receipts"
+	"cashflow-backend/internal/receiptstore"
 	"cashflow-backend/internal/reports"
 	"cashflow-backend/internal/server"
 	"cashflow-backend/internal/users"
@@ -72,10 +74,27 @@ func run() error {
 		tokenIssuer,
 	)
 
+	// Receipt photo storage (R2) is optional: without it the ledger rejects
+	// receiptPhotoId and the receipt URL route is not registered.
+	var photoAttacher ledger.PhotoAttacher
+	var receiptURLs ledger.ReceiptURLs
+	if cfg.R2Enabled() {
+		objects, err := receiptstore.NewR2ObjectStore(ctx, cfg.R2AccountID, cfg.R2AccessKeyID, cfg.R2SecretAccessKey, cfg.R2Bucket)
+		if err != nil {
+			return fmt.Errorf("init receipt object store: %w", err)
+		}
+		photos := receiptstore.NewService(objects, receiptstore.NewPostgresStore(pool), time.Now)
+		photoAttacher = photos
+		receiptURLs = receiptURLAdapter{photos}
+	} else {
+		slog.Warn("R2_* not fully set — receipt photos are disabled")
+	}
+
 	ledgerService := ledger.NewService(
 		ledger.NewPostgresAccountStore(pool),
 		ledger.NewPostgresCategoryStore(pool),
 		ledger.NewPostgresTransactionStore(pool),
+		photoAttacher,
 	)
 
 	var mailer mail.Mailer = mail.NoopMailer{}
@@ -162,6 +181,7 @@ func run() error {
 		ReceiptService:   receiptService,
 		ReportsService:   reportsService,
 		WorkspaceService: workspaceService,
+		ReceiptURLs:      receiptURLs,
 		AdminService:     adminService,
 		AdminUser:        cfg.AdminUser,
 		AdminPassword:    cfg.AdminPassword,
@@ -184,4 +204,17 @@ func run() error {
 	case err := <-errCh:
 		return err
 	}
+}
+
+// receiptURLAdapter lets the ledger depend on its own ReceiptURLs interface
+// while receiptstore keeps its own error values: a missing photo becomes the
+// ledger's ErrNotFound (a 404).
+type receiptURLAdapter struct{ svc *receiptstore.Service }
+
+func (a receiptURLAdapter) URLForTransaction(ctx context.Context, workspaceID, txID string) (string, time.Time, error) {
+	url, expires, err := a.svc.URLForTransaction(ctx, workspaceID, txID)
+	if errors.Is(err, receiptstore.ErrNotFound) {
+		return "", time.Time{}, ledger.ErrNotFound
+	}
+	return url, expires, err
 }

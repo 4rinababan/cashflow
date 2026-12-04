@@ -5,6 +5,17 @@ import (
 	"time"
 )
 
+// Source records which channel created a transaction.
+type Source string
+
+const (
+	SourceApp      Source = "app"
+	SourceWhatsApp Source = "whatsapp"
+)
+
+// Valid reports whether s is a known source.
+func (s Source) Valid() bool { return s == SourceApp || s == SourceWhatsApp }
+
 // Transaction is one posted income or expense. Amounts are fixed-point
 // (AmountMinor, integer minor currency units) — never a float, per
 // docs/business-rules.md. Deleting one is a soft delete (DeletedAt set) so
@@ -25,10 +36,15 @@ type Transaction struct {
 	Note            string
 	// IdempotencyKey is optional and client-generated (offline replay); the
 	// same key within one workspace always resolves to the same transaction.
-	IdempotencyKey  string
-	DeletedAt       *time.Time
-	CreatedAt       time.Time
-	UpdatedAt       *time.Time
+	IdempotencyKey string
+	// Source is the channel that created it (zero value is treated as app).
+	Source Source
+	// HasReceipt is true when a receipt photo is attached (read-only; derived
+	// from receipt_photos, never written through the transaction store).
+	HasReceipt bool
+	DeletedAt  *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  *time.Time
 }
 
 // TransactionFilter narrows ListByWorkspace. Zero values mean "no filter" for
@@ -53,8 +69,27 @@ type TransactionFilter struct {
 // duplicate it).
 type TransactionStore interface {
 	Create(ctx context.Context, t Transaction) (Transaction, error)
+	// GetByIdempotencyKey returns the transaction (deleted or not) that key
+	// resolved to in the workspace, or ErrNotFound.
+	GetByIdempotencyKey(ctx context.Context, workspaceID, key string) (Transaction, error)
 	GetByID(ctx context.Context, workspaceID, id string) (Transaction, error)
 	ListByWorkspace(ctx context.Context, workspaceID string, filter TransactionFilter) ([]Transaction, int, error)
 	Update(ctx context.Context, t Transaction) (Transaction, error)
+	// SoftDelete marks the transaction deleted and, in the same statement,
+	// hard-deletes its receipt photo row so the object is tombstoned for the
+	// sweep.
 	SoftDelete(ctx context.Context, workspaceID, id string) error
+}
+
+// PhotoAttacher is the slice of receipt storage the ledger needs. Implemented
+// by an adapter around internal/receiptstore in cmd/api.
+type PhotoAttacher interface {
+	CheckAttachable(ctx context.Context, workspaceID, photoID string) error
+	Attach(ctx context.Context, workspaceID, photoID, txID string) error
+}
+
+// ReceiptURLs issues short-lived URLs for a transaction's receipt photo. It
+// returns ErrNotFound when the transaction has no photo.
+type ReceiptURLs interface {
+	URLForTransaction(ctx context.Context, workspaceID, txID string) (string, time.Time, error)
 }

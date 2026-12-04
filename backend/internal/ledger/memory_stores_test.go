@@ -16,6 +16,10 @@ type memoryDB struct {
 	categories   map[string]Category
 	transactions map[string]Transaction
 	nextID       int
+	// receipts maps transaction ID to its attached photo ID; tombstones holds
+	// photo IDs whose row was deleted (stand-in for receipt_object_tombstones).
+	receipts   map[string]string
+	tombstones []string
 }
 
 func newMemoryDB() *memoryDB {
@@ -23,6 +27,7 @@ func newMemoryDB() *memoryDB {
 		accounts:     map[string]Account{},
 		categories:   map[string]Category{},
 		transactions: map[string]Transaction{},
+		receipts:     map[string]string{},
 	}
 }
 
@@ -33,7 +38,35 @@ func (d *memoryDB) genID(prefix string) string {
 
 func newTestService() *Service {
 	db := newMemoryDB()
-	return NewService(&memoryAccountStore{db}, &memoryCategoryStore{db}, &memoryTransactionStore{db})
+	return NewService(&memoryAccountStore{db}, &memoryCategoryStore{db}, &memoryTransactionStore{db}, nil)
+}
+
+// newTestServiceWithPhotos also returns the shared DB and the fake attacher.
+func newTestServiceWithPhotos() (*Service, *memoryDB, *fakePhotoAttacher) {
+	db := newMemoryDB()
+	photos := &fakePhotoAttacher{db: db}
+	return NewService(&memoryAccountStore{db}, &memoryCategoryStore{db}, &memoryTransactionStore{db}, photos), db, photos
+}
+
+// fakePhotoAttacher records calls and links photos in the shared memoryDB.
+type attachCall struct{ workspaceID, photoID, txID string }
+
+type fakePhotoAttacher struct {
+	db        *memoryDB
+	checkErr  error
+	attachErr error
+	attaches  []attachCall
+}
+
+func (f *fakePhotoAttacher) CheckAttachable(_ context.Context, _, _ string) error { return f.checkErr }
+
+func (f *fakePhotoAttacher) Attach(_ context.Context, ws, photoID, txID string) error {
+	f.attaches = append(f.attaches, attachCall{ws, photoID, txID})
+	if f.attachErr != nil {
+		return f.attachErr
+	}
+	f.db.receipts[txID] = photoID
+	return nil
 }
 
 // ----- accounts -----
@@ -188,9 +221,12 @@ func (s *memoryTransactionStore) Create(_ context.Context, t Transaction) (Trans
 	if t.IdempotencyKey != "" {
 		for _, existing := range s.db.transactions {
 			if existing.WorkspaceID == t.WorkspaceID && existing.IdempotencyKey == t.IdempotencyKey {
-				return existing, nil
+				return s.db.withReceipt(existing), nil
 			}
 		}
+	}
+	if t.Source == "" {
+		t.Source = SourceApp
 	}
 	t.ID = s.db.genID("txn")
 	t.CreatedAt = time.Now()
@@ -198,12 +234,21 @@ func (s *memoryTransactionStore) Create(_ context.Context, t Transaction) (Trans
 	return t, nil
 }
 
+func (s *memoryTransactionStore) GetByIdempotencyKey(_ context.Context, workspaceID, key string) (Transaction, error) {
+	for _, t := range s.db.transactions {
+		if t.WorkspaceID == workspaceID && t.IdempotencyKey == key {
+			return s.db.withReceipt(t), nil
+		}
+	}
+	return Transaction{}, ErrNotFound
+}
+
 func (s *memoryTransactionStore) GetByID(_ context.Context, workspaceID, id string) (Transaction, error) {
 	t, ok := s.db.transactions[id]
 	if !ok || t.WorkspaceID != workspaceID || t.DeletedAt != nil {
 		return Transaction{}, ErrNotFound
 	}
-	return t, nil
+	return s.db.withReceipt(t), nil
 }
 
 func (s *memoryTransactionStore) ListByWorkspace(_ context.Context, workspaceID string, filter TransactionFilter) ([]Transaction, int, error) {
@@ -224,7 +269,7 @@ func (s *memoryTransactionStore) ListByWorkspace(_ context.Context, workspaceID 
 		if filter.To != nil && t.OccurredAt.After(*filter.To) {
 			continue
 		}
-		all = append(all, t)
+		all = append(all, s.db.withReceipt(t))
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].OccurredAt.After(all[j].OccurredAt) })
 
@@ -258,5 +303,14 @@ func (s *memoryTransactionStore) SoftDelete(_ context.Context, workspaceID, id s
 	now := time.Now()
 	t.DeletedAt = &now
 	s.db.transactions[id] = t
+	if photoID, ok := s.db.receipts[id]; ok {
+		delete(s.db.receipts, id)
+		s.db.tombstones = append(s.db.tombstones, photoID)
+	}
 	return nil
+}
+
+func (d *memoryDB) withReceipt(t Transaction) Transaction {
+	_, t.HasReceipt = d.receipts[t.ID]
+	return t
 }

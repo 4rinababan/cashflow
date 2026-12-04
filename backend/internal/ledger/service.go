@@ -2,6 +2,8 @@ package ledger
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -22,10 +24,13 @@ type Service struct {
 	accounts     AccountStore
 	categories   CategoryStore
 	transactions TransactionStore
+	photos       PhotoAttacher // nil when receipt storage is not configured
 }
 
-func NewService(accounts AccountStore, categories CategoryStore, transactions TransactionStore) *Service {
-	return &Service{accounts: accounts, categories: categories, transactions: transactions}
+// NewService wires the ledger. photos may be nil: a ReceiptPhotoID is then
+// rejected with ErrInvalidReceiptPhoto.
+func NewService(accounts AccountStore, categories CategoryStore, transactions TransactionStore, photos PhotoAttacher) *Service {
+	return &Service{accounts: accounts, categories: categories, transactions: transactions, photos: photos}
 }
 
 // SeedDefaultCategories gives a newly created workspace the starter category
@@ -172,6 +177,11 @@ type CreateTransactionInput struct {
 
 	// IdempotencyKey is optional; already validated by the HTTP layer.
 	IdempotencyKey string
+
+	// Source defaults to SourceApp when empty.
+	Source Source
+	// ReceiptPhotoID optionally attaches a previously stored, unattached photo.
+	ReceiptPhotoID string
 }
 
 func (s *Service) CreateTransaction(ctx context.Context, workspaceID, createdByUserID string, in CreateTransactionInput) (Transaction, error) {
@@ -180,6 +190,13 @@ func (s *Service) CreateTransaction(ctx context.Context, workspaceID, createdByU
 	}
 	if in.AmountMinor <= 0 {
 		return Transaction{}, ErrInvalidAmount
+	}
+	source := in.Source
+	if source == "" {
+		source = SourceApp
+	}
+	if !source.Valid() {
+		return Transaction{}, ErrInvalidSource
 	}
 	currency := strings.ToUpper(strings.TrimSpace(in.Currency))
 	if currency == "" {
@@ -190,7 +207,13 @@ func (s *Service) CreateTransaction(ctx context.Context, workspaceID, createdByU
 		return Transaction{}, err
 	}
 
-	return s.transactions.Create(ctx, Transaction{
+	if in.ReceiptPhotoID != "" {
+		if err := s.checkPhotoAttachable(ctx, workspaceID, in); err != nil {
+			return Transaction{}, err
+		}
+	}
+
+	created, err := s.transactions.Create(ctx, Transaction{
 		WorkspaceID:     workspaceID,
 		CreatedByUserID: createdByUserID,
 		AccountID:       in.AccountID,
@@ -201,7 +224,43 @@ func (s *Service) CreateTransaction(ctx context.Context, workspaceID, createdByU
 		OccurredAt:      in.OccurredAt,
 		Note:            strings.TrimSpace(in.Note),
 		IdempotencyKey:  in.IdempotencyKey,
+		Source:          source,
 	})
+	if err != nil {
+		return Transaction{}, err
+	}
+
+	// Attach only when no receipt is linked yet: a replay of a successful
+	// create is a no-op, while a replay after a failed Attach heals it.
+	if in.ReceiptPhotoID != "" && !created.HasReceipt && created.DeletedAt == nil {
+		if err := s.photos.Attach(ctx, workspaceID, in.ReceiptPhotoID, created.ID); err != nil {
+			return Transaction{}, fmt.Errorf("attach receipt photo: %w", err)
+		}
+		created.HasReceipt = true
+	}
+	return created, nil
+}
+
+// checkPhotoAttachable runs before anything is written. An idempotent replay
+// (the key already resolved to a transaction) skips the check: its photo may
+// legitimately be attached already.
+func (s *Service) checkPhotoAttachable(ctx context.Context, workspaceID string, in CreateTransactionInput) error {
+	if s.photos == nil {
+		return ErrInvalidReceiptPhoto
+	}
+	if in.IdempotencyKey != "" {
+		_, err := s.transactions.GetByIdempotencyKey(ctx, workspaceID, in.IdempotencyKey)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	if err := s.photos.CheckAttachable(ctx, workspaceID, in.ReceiptPhotoID); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidReceiptPhoto, err)
+	}
+	return nil
 }
 
 func (s *Service) GetTransaction(ctx context.Context, workspaceID, id string) (Transaction, error) {

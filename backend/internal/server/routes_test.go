@@ -416,6 +416,14 @@ func (s *memoryTransactionStore) Create(_ context.Context, t ledger.Transaction)
 	s.db.transactions[t.ID] = t
 	return t, nil
 }
+func (s *memoryTransactionStore) GetByIdempotencyKey(_ context.Context, workspaceID, key string) (ledger.Transaction, error) {
+	for _, txn := range s.db.transactions {
+		if txn.WorkspaceID == workspaceID && txn.IdempotencyKey == key {
+			return txn, nil
+		}
+	}
+	return ledger.Transaction{}, ledger.ErrNotFound
+}
 func (s *memoryTransactionStore) GetByID(_ context.Context, workspaceID, id string) (ledger.Transaction, error) {
 	txn, ok := s.db.transactions[id]
 	if !ok || txn.WorkspaceID != workspaceID {
@@ -570,7 +578,7 @@ func newTestDepsWithMailer(pinger Pinger, mailer mail.Mailer) (Deps, *memoryWork
 	authService := auth.NewService(userStore, newMemoryRefreshStore(), tokens)
 
 	ledgerDB := newMemoryLedgerDB()
-	ledgerService := ledger.NewService(&memoryAccountStore{ledgerDB}, &memoryCategoryStore{ledgerDB}, &memoryTransactionStore{ledgerDB})
+	ledgerService := ledger.NewService(&memoryAccountStore{ledgerDB}, &memoryCategoryStore{ledgerDB}, &memoryTransactionStore{ledgerDB}, nil)
 
 	wsDB := newMemoryWorkspaceDB(userStore)
 	workspaceService := workspaces.NewService(
@@ -607,7 +615,7 @@ func newTestDepsWithScanLimit(pinger Pinger, dailyScanLimit int) Deps {
 	authService := auth.NewService(userStore, newMemoryRefreshStore(), tokens)
 
 	ledgerDB := newMemoryLedgerDB()
-	ledgerService := ledger.NewService(&memoryAccountStore{ledgerDB}, &memoryCategoryStore{ledgerDB}, &memoryTransactionStore{ledgerDB})
+	ledgerService := ledger.NewService(&memoryAccountStore{ledgerDB}, &memoryCategoryStore{ledgerDB}, &memoryTransactionStore{ledgerDB}, nil)
 
 	wsDB := newMemoryWorkspaceDB(userStore)
 	workspaceService := workspaces.NewService(
@@ -1281,5 +1289,116 @@ func TestRouter_OwnerCannotBeRemoved(t *testing.T) {
 
 	if removeRec.Code != http.StatusForbidden {
 		t.Errorf("owner removing themselves: status = %d, want 403 (ErrCannotRemoveOwner)", removeRec.Code)
+	}
+}
+
+// ----- receipt URL route -----
+
+type fakeReceiptURLs struct{ txIDs map[string]bool }
+
+func (f fakeReceiptURLs) URLForTransaction(_ context.Context, _, txID string) (string, time.Time, error) {
+	if !f.txIDs[txID] {
+		return "", time.Time{}, ledger.ErrNotFound
+	}
+	return "https://r2.example/signed/" + txID, time.Date(2026, 12, 4, 10, 5, 0, 0, time.UTC), nil
+}
+
+// receiptRouteFixture registers an owner, posts one transaction and returns
+// the router, the owner's token/workspace and the transaction ID.
+func receiptRouteFixture(t *testing.T, withPhoto bool) (router http.Handler, token, workspaceID, txID string) {
+	t.Helper()
+	deps := newTestDeps(fakePinger{})
+	router = NewRouter(deps)
+	token, workspaceID = registerAndGetWorkspace(t, router, fmt.Sprintf("receipt-%v@example.com", withPhoto))
+
+	ctx := context.Background()
+	acct, err := deps.LedgerService.CreateAccount(ctx, workspaceID, "u", "Cash", "IDR")
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	cats, err := deps.LedgerService.ListCategories(ctx, workspaceID)
+	if err != nil {
+		t.Fatalf("ListCategories: %v", err)
+	}
+	var catID string
+	for _, c := range cats {
+		if c.Kind == ledger.DirectionExpense {
+			catID = c.ID
+			break
+		}
+	}
+	tx, err := deps.LedgerService.CreateTransaction(ctx, workspaceID, "u", ledger.CreateTransactionInput{
+		AccountID: acct.ID, CategoryID: catID, Direction: ledger.DirectionExpense,
+		AmountMinor: 1000, Currency: "IDR", OccurredAt: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("CreateTransaction: %v", err)
+	}
+	deps.ReceiptURLs = fakeReceiptURLs{txIDs: map[string]bool{tx.ID: withPhoto}}
+	return NewRouter(deps), token, workspaceID, tx.ID
+}
+
+func getWithToken(router http.Handler, path, token string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestReceiptURL_ReturnsURL(t *testing.T) {
+	router, token, ws, txID := receiptRouteFixture(t, true)
+	rec := getWithToken(router, "/workspaces/"+ws+"/transactions/"+txID+"/receipt", token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		URL       string `json:"url"`
+		ExpiresAt string `json:"expiresAt"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.URL != "https://r2.example/signed/"+txID || resp.ExpiresAt != "2026-12-04T10:05:00Z" {
+		t.Errorf("resp = %+v", resp)
+	}
+}
+
+func TestReceiptURL_NoPhotoGets404(t *testing.T) {
+	router, token, ws, txID := receiptRouteFixture(t, false)
+	if rec := getWithToken(router, "/workspaces/"+ws+"/transactions/"+txID+"/receipt", token); rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", rec.Code)
+	}
+}
+
+func TestReceiptURL_NonMemberGets404(t *testing.T) {
+	router, _, ws, txID := receiptRouteFixture(t, true)
+	// Same router/deps so the stranger is a real user, just not a member of ws.
+	stranger := registerAndGetToken(t, router, "stranger@example.com")
+	if rec := getWithToken(router, "/workspaces/"+ws+"/transactions/"+txID+"/receipt", stranger); rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404, body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReceiptURL_DisabledStorageGets404(t *testing.T) {
+	deps := newTestDeps(fakePinger{})
+	router := NewRouter(deps)
+	token, ws := registerAndGetWorkspace(t, router, "norecepit@example.com")
+	if rec := getWithToken(router, "/workspaces/"+ws+"/transactions/x/receipt", token); rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", rec.Code)
+	}
+}
+
+func TestCreateTransaction_RejectsMalformedReceiptPhotoID(t *testing.T) {
+	deps := newTestDeps(fakePinger{})
+	router := NewRouter(deps)
+	token, ws := registerAndGetWorkspace(t, router, "badphoto@example.com")
+	body := `{"accountId":"a","categoryId":"c","direction":"expense","amountMinor":1,"currency":"IDR","occurredAt":"2026-12-04","receiptPhotoId":"not-a-uuid"}`
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/workspaces/"+ws+"/transactions", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400, body=%s", rec.Code, rec.Body.String())
 	}
 }
