@@ -107,3 +107,16 @@ func TestRetryable(t *testing.T) {
 		t.Error("nil not retryable")
 	}
 }
+
+func TestOpenAICompatible_NoChoicesIsRetryable(t *testing.T) {
+	for _, reply := range []string{`{"choices":[]}`, `not json`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(reply))
+		}))
+		_, err := NewOpenAICompatible("p", srv.URL, "k", "m", nil).Complete(context.Background(), Request{})
+		srv.Close()
+		if err == nil || !Retryable(err) {
+			t.Fatalf("reply %q: err=%v", reply, err)
+		}
+	}
+}

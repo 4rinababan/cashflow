@@ -42,6 +42,10 @@ var ErrNotConfigured = errors.New("ai provider not configured")
 // token limit). Another provider may do better, so it is retryable.
 var errNoContent = errors.New("ai provider returned no content")
 
+// errBadResponse marks a 2xx reply whose envelope is unusable (unparseable,
+// no choices, success false). That is a provider fault, so it is retryable.
+var errBadResponse = errors.New("ai provider returned a malformed response")
+
 // StatusError is a non-2xx reply. Error() deliberately omits the response
 // body, which may echo request data or account details.
 type StatusError struct {
@@ -60,7 +64,7 @@ func Retryable(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrNotConfigured) || errors.Is(err, errNoContent) {
+	if errors.Is(err, ErrNotConfigured) || errors.Is(err, errNoContent) || errors.Is(err, errBadResponse) {
 		return true
 	}
 	var se *StatusError

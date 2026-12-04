@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -55,4 +56,24 @@ func TestChain_EmptyIsNotConfigured(t *testing.T) {
 	if err == nil {
 		t.Fatal("want error")
 	}
+}
+
+func TestChain_StopsWhenCallerContextDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	a := &cancelingChat{cancel: cancel}
+	b := &fakeChat{resp: Response{Content: "ok"}}
+	_, err := NewChain(a, b).Complete(ctx, Request{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v", err)
+	}
+	if b.calls != 0 {
+		t.Fatalf("second provider called %d times", b.calls)
+	}
+}
+
+type cancelingChat struct{ cancel context.CancelFunc }
+
+func (c *cancelingChat) Complete(context.Context, Request) (Response, error) {
+	c.cancel()
+	return Response{}, &StatusError{Provider: "a", Code: 503}
 }

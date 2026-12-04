@@ -138,10 +138,10 @@ func (c *OpenAICompatible) Complete(ctx context.Context, req Request) (Response,
 
 	var parsed chatCompletionsResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return Response{}, fmt.Errorf("ai provider %q: parse response: %w", c.name, err)
+		return Response{}, fmt.Errorf("ai provider %q: parse response: %w: %w", c.name, errBadResponse, err)
 	}
 	if len(parsed.Choices) == 0 {
-		return Response{}, fmt.Errorf("ai provider %q: response had no choices", c.name)
+		return Response{}, fmt.Errorf("ai provider %q: response had no choices: %w", c.name, errBadResponse)
 	}
 	choice := parsed.Choices[0]
 	if strings.TrimSpace(choice.Message.Content) == "" {

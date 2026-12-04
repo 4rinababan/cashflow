@@ -27,6 +27,9 @@ func (c *Chain) Complete(ctx context.Context, req Request) (Response, error) {
 		if err == nil {
 			return resp, nil
 		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Response{}, ctxErr
+		}
 		lastErr = err
 		if !Retryable(err) {
 			return Response{}, err

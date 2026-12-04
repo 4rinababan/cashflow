@@ -71,7 +71,10 @@ func (c *WorkersAIRun) Complete(ctx context.Context, req Request) (Response, err
 
 	var parsed workersRunResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return Response{}, fmt.Errorf("ai provider %q: parse response: %w", c.name, err)
+		return Response{}, fmt.Errorf("ai provider %q: parse response: %w: %w", c.name, errBadResponse, err)
+	}
+	if !parsed.Success {
+		return Response{}, fmt.Errorf("ai provider %q: success false: %w", c.name, errBadResponse)
 	}
 	content := responseText(parsed.Result.Response)
 	if strings.TrimSpace(content) == "" {

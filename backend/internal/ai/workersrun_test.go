@@ -77,3 +77,16 @@ func TestWorkersAIRun_EmptyTokenAndEmptyContent(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+func TestWorkersAIRun_MalformedEnvelopeIsRetryable(t *testing.T) {
+	for _, reply := range []string{`not json`, `{"success":false,"errors":[{"code":1}]}`, `{"success":true}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(reply))
+		}))
+		_, err := NewWorkersAIRun("w", srv.URL, "t", "m", nil).Complete(context.Background(), Request{})
+		srv.Close()
+		if err == nil || !Retryable(err) {
+			t.Fatalf("reply %q: err=%v", reply, err)
+		}
+	}
+}
