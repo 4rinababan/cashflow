@@ -84,7 +84,7 @@ func run() error {
 			return fmt.Errorf("init receipt object store: %w", err)
 		}
 		photos := receiptstore.NewService(objects, receiptstore.NewPostgresStore(pool), time.Now)
-		photoAttacher = photos
+		photoAttacher = photoAttacherAdapter{photos}
 		receiptURLs = receiptURLAdapter{photos}
 	} else {
 		slog.Warn("R2_* not fully set — receipt photos are disabled")
@@ -217,4 +217,22 @@ func (a receiptURLAdapter) URLForTransaction(ctx context.Context, workspaceID, t
 		return "", time.Time{}, ledger.ErrNotFound
 	}
 	return url, expires, err
+}
+
+// photoAttacherAdapter keeps ledger independent of receiptstore: only
+// photo-state errors (unknown or already attached) become the ledger's
+// ErrInvalidReceiptPhoto; infrastructure errors pass through untouched so
+// they surface as 500s.
+type photoAttacherAdapter struct{ svc *receiptstore.Service }
+
+func (a photoAttacherAdapter) CheckAttachable(ctx context.Context, workspaceID, photoID string) error {
+	err := a.svc.CheckAttachable(ctx, workspaceID, photoID)
+	if errors.Is(err, receiptstore.ErrNotFound) || errors.Is(err, receiptstore.ErrAlreadyAttached) {
+		return ledger.ErrInvalidReceiptPhoto
+	}
+	return err
+}
+
+func (a photoAttacherAdapter) Attach(ctx context.Context, workspaceID, photoID, txID string) error {
+	return a.svc.Attach(ctx, workspaceID, photoID, txID)
 }

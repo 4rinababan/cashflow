@@ -459,7 +459,7 @@ func TestCreateTransaction_AttachesReceiptPhoto(t *testing.T) {
 
 func TestCreateTransaction_UnattachablePhotoCreatesNothing(t *testing.T) {
 	svc, _, photos, in := photoFixture(t)
-	photos.checkErr = errors.New("already attached")
+	photos.checkErr = ErrInvalidReceiptPhoto
 	in.ReceiptPhotoID = "photo-1"
 	if _, err := svc.CreateTransaction(context.Background(), "ws-1", "user-1", in); !errors.Is(err, ErrInvalidReceiptPhoto) {
 		t.Fatalf("error = %v, want ErrInvalidReceiptPhoto", err)
@@ -542,5 +542,18 @@ func TestDeleteTransaction_RemovesPhotoAndLeavesTombstone(t *testing.T) {
 	}
 	if len(db.tombstones) != 1 || db.tombstones[0] != "photo-1" {
 		t.Errorf("tombstones = %v, want [photo-1]", db.tombstones)
+	}
+}
+
+func TestCreateTransaction_InfraErrorFromCheckIsNotInvalidReceiptPhoto(t *testing.T) {
+	svc, _, photos, in := photoFixture(t)
+	photos.checkErr = errors.New("dial tcp db.internal:5432: connection refused")
+	in.ReceiptPhotoID = "photo-1"
+	_, err := svc.CreateTransaction(context.Background(), "ws-1", "user-1", in)
+	if err == nil || errors.Is(err, ErrInvalidReceiptPhoto) {
+		t.Fatalf("error = %v, want a non-ErrInvalidReceiptPhoto error", err)
+	}
+	if _, total, _ := svc.ListTransactions(context.Background(), "ws-1", TransactionFilter{}); total != 0 {
+		t.Errorf("total = %d, want 0", total)
 	}
 }

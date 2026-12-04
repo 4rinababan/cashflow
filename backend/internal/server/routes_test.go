@@ -572,13 +572,17 @@ func newTestDeps(pinger Pinger) Deps {
 	return newTestDepsWithScanLimit(pinger, 10)
 }
 
+// testPhotoAttacher, when set by a test, is handed to the ledger service built by
+// the newTestDeps* helpers.
+var testPhotoAttacher ledger.PhotoAttacher
+
 func newTestDepsWithMailer(pinger Pinger, mailer mail.Mailer) (Deps, *memoryWorkspaceDB) {
 	tokens := auth.NewTokenIssuer("test-signing-key-not-for-production")
 	userStore := newMemoryUserStore()
 	authService := auth.NewService(userStore, newMemoryRefreshStore(), tokens)
 
 	ledgerDB := newMemoryLedgerDB()
-	ledgerService := ledger.NewService(&memoryAccountStore{ledgerDB}, &memoryCategoryStore{ledgerDB}, &memoryTransactionStore{ledgerDB}, nil)
+	ledgerService := ledger.NewService(&memoryAccountStore{ledgerDB}, &memoryCategoryStore{ledgerDB}, &memoryTransactionStore{ledgerDB}, testPhotoAttacher)
 
 	wsDB := newMemoryWorkspaceDB(userStore)
 	workspaceService := workspaces.NewService(
@@ -615,7 +619,7 @@ func newTestDepsWithScanLimit(pinger Pinger, dailyScanLimit int) Deps {
 	authService := auth.NewService(userStore, newMemoryRefreshStore(), tokens)
 
 	ledgerDB := newMemoryLedgerDB()
-	ledgerService := ledger.NewService(&memoryAccountStore{ledgerDB}, &memoryCategoryStore{ledgerDB}, &memoryTransactionStore{ledgerDB}, nil)
+	ledgerService := ledger.NewService(&memoryAccountStore{ledgerDB}, &memoryCategoryStore{ledgerDB}, &memoryTransactionStore{ledgerDB}, testPhotoAttacher)
 
 	wsDB := newMemoryWorkspaceDB(userStore)
 	workspaceService := workspaces.NewService(
@@ -1400,5 +1404,60 @@ func TestCreateTransaction_RejectsMalformedReceiptPhotoID(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400, body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+type stubPhotoAttacher struct{ checkErr error }
+
+func (s stubPhotoAttacher) CheckAttachable(context.Context, string, string) error { return s.checkErr }
+func (s stubPhotoAttacher) Attach(context.Context, string, string, string) error  { return nil }
+
+// postTxWithPhoto registers a user, seeds an account, and posts a transaction
+// carrying a receiptPhotoId; checkErr is what the photo store reports.
+func postTxWithPhoto(t *testing.T, checkErr error) *httptest.ResponseRecorder {
+	t.Helper()
+	testPhotoAttacher = stubPhotoAttacher{checkErr: checkErr}
+	t.Cleanup(func() { testPhotoAttacher = nil })
+	deps := newTestDeps(fakePinger{})
+	router := NewRouter(deps)
+	token, ws := registerAndGetWorkspace(t, router, "photo-err@example.com")
+	ctx := context.Background()
+	acct, err := deps.LedgerService.CreateAccount(ctx, ws, "u", "Cash", "IDR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cats, _ := deps.LedgerService.ListCategories(ctx, ws)
+	var catID string
+	for _, c := range cats {
+		if c.Kind == ledger.DirectionExpense {
+			catID = c.ID
+			break
+		}
+	}
+	body := fmt.Sprintf(`{"accountId":%q,"categoryId":%q,"direction":"expense","amountMinor":100,"currency":"IDR","occurredAt":"2026-12-04","receiptPhotoId":"0f8fad5b-d9cb-469f-a165-70867728950e"}`, acct.ID, catID)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/workspaces/"+ws+"/transactions", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestCreateTransaction_InfraErrorFromPhotoCheckIs500WithoutLeak(t *testing.T) {
+	rec := postTxWithPhoto(t, fmt.Errorf("dial tcp db.internal:5432: connection refused"))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500, body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "db.internal") || strings.Contains(rec.Body.String(), "connection refused") {
+		t.Errorf("body leaks the error text: %s", rec.Body.String())
+	}
+}
+
+func TestCreateTransaction_PhotoNotFoundIs400WithGenericMessage(t *testing.T) {
+	rec := postTxWithPhoto(t, ledger.ErrInvalidReceiptPhoto)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400, body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "invalid receipt photo") {
+		t.Errorf("body = %s, want the generic message", rec.Body.String())
 	}
 }

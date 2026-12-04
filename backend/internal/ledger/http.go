@@ -3,6 +3,7 @@ package ledger
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 )
 
@@ -41,6 +42,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		errors.Is(err, ErrInvalidSource), errors.Is(err, ErrInvalidReceiptPhoto):
 		respondJSON(w, http.StatusBadRequest, errorBody(err.Error()))
 	default:
+		slog.Error("ledger request failed", "error", err)
 		respondJSON(w, http.StatusInternalServerError, errorBody("internal error"))
 	}
 }

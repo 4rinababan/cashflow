@@ -257,10 +257,10 @@ func (s *Service) checkPhotoAttachable(ctx context.Context, workspaceID string, 
 			return err
 		}
 	}
-	if err := s.photos.CheckAttachable(ctx, workspaceID, in.ReceiptPhotoID); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidReceiptPhoto, err)
-	}
-	return nil
+	// The PhotoAttacher owns the mapping: it returns ErrInvalidReceiptPhoto for
+	// photo-state problems (missing, already attached); anything else is an
+	// infrastructure error and propagates as-is (500, never a 400).
+	return s.photos.CheckAttachable(ctx, workspaceID, in.ReceiptPhotoID)
 }
 
 func (s *Service) GetTransaction(ctx context.Context, workspaceID, id string) (Transaction, error) {
