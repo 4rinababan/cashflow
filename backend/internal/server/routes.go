@@ -31,6 +31,9 @@ type Deps struct {
 	AdminService  *admin.Service
 	AdminUser     string
 	AdminPassword string
+	// WhatsAppWebhook is nil when the WhatsApp channel is not configured; the
+	// POST /webhooks/kirimdev route is then not registered.
+	WhatsAppWebhook http.Handler
 }
 
 // NewRouter builds the full request handler: routes wrapped in the standard
@@ -112,6 +115,12 @@ func NewRouter(deps Deps) http.Handler {
 		requireAdmin := admin.RequireBasicAuth(deps.AdminUser, deps.AdminPassword)
 		mux.Handle("GET /admin", requireAdmin(admin.DashboardHandler(deps.AdminService)))
 		mux.Handle("GET /admin/api/stats", requireAdmin(admin.StatsAPIHandler(deps.AdminService)))
+	}
+
+	// KirimDev webhook: no JWT, authenticated by its HMAC signature inside the
+	// handler. Only registered when WhatsApp is configured.
+	if deps.WhatsAppWebhook != nil {
+		mux.Handle("POST /webhooks/kirimdev", deps.WhatsAppWebhook)
 	}
 
 	// A much looser general limit (10/sec, burst 20 per IP) across every

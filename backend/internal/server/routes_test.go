@@ -1461,3 +1461,19 @@ func TestCreateTransaction_PhotoNotFoundIs400WithGenericMessage(t *testing.T) {
 		t.Errorf("body = %s, want the generic message", rec.Body.String())
 	}
 }
+
+func TestRouter_KirimdevWebhookRegisteredOnlyWhenConfigured(t *testing.T) {
+	deps := newTestDeps(fakePinger{})
+	off := NewRouter(deps)
+	w := httptest.NewRecorder()
+	off.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/webhooks/kirimdev", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unconfigured: %d", w.Code)
+	}
+	deps.WhatsAppWebhook = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	w = httptest.NewRecorder()
+	NewRouter(deps).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/webhooks/kirimdev", nil))
+	if w.Code != http.StatusTeapot {
+		t.Fatalf("configured: %d", w.Code)
+	}
+}

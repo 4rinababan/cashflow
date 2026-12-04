@@ -1,0 +1,1 @@
+{"object":"whatsapp_business_account","entry":[{"id":"100000000000000","changes":[{"field":"messages","value":{"messaging_product":"whatsapp","messages":[{"from":"6281200000000","id":"wamid.M1","timestamp":"1733300010","type":"text","text":{"body":"a"}},{"from":"6281200000000","id":"wamid.M2","timestamp":"bad","type":"sticker","sticker":{"id":"S1"}}]}}]}]}

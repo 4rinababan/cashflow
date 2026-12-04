@@ -24,6 +24,7 @@ import (
 	"cashflow-backend/internal/reports"
 	"cashflow-backend/internal/server"
 	"cashflow-backend/internal/users"
+	"cashflow-backend/internal/whatsapp"
 	"cashflow-backend/internal/workspaces"
 )
 
@@ -180,6 +181,14 @@ func run() error {
 		slog.Warn("ADMIN_USER/ADMIN_PASSWORD not set — the /admin dashboard is disabled")
 	}
 
+	var whatsappWebhook http.Handler
+	if cfg.WhatsAppEnabled() {
+		if len(cfg.KirimdevWebhookSecrets) == 0 {
+			return errors.New("WhatsApp enabled but KIRIMDEV_WEBHOOK_SECRET is empty: refusing to accept unsigned webhooks")
+		}
+		whatsappWebhook = whatsapp.WebhookHandler(whatsapp.NewPostgresInboundStore(pool), cfg.KirimdevWebhookSecrets, time.Now)
+	}
+
 	srv := server.New(cfg.Port, server.Deps{
 		Pinger:           pool,
 		AuthService:      authService,
@@ -192,6 +201,7 @@ func run() error {
 		AdminService:     adminService,
 		AdminUser:        cfg.AdminUser,
 		AdminPassword:    cfg.AdminPassword,
+		WhatsAppWebhook:  whatsappWebhook,
 	})
 
 	errCh := make(chan error, 1)
