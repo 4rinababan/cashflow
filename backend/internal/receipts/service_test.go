@@ -5,9 +5,11 @@ import (
 	"cashflow-backend/internal/auth"
 	"context"
 	"errors"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -250,5 +252,27 @@ func TestScanHandler_RejectsMalformedWorkspaceID(t *testing.T) {
 	auth.RequireAuth(issuer)(ScanHandler(NewService(&fakeScanner{}, &memoryScanStore{}, 10))).ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", rec.Code)
+	}
+}
+
+func TestWriteServiceError_UnexpectedErrorIsLoggedAndGeneric500(t *testing.T) {
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+
+	svc := NewService(&fakeScanner{}, &memoryScanStore{}, 10, WithPhotos(&fakePhotoSaver{}, fakeMembers{err: errors.New("db down")}))
+	_, err := svc.Scan(context.Background(), "user-1", wsID, someBytes(), validJPEG)
+
+	rec := httptest.NewRecorder()
+	writeServiceError(rec, err)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "internal error") || strings.Contains(rec.Body.String(), "db down") {
+		t.Errorf("body = %q, want generic internal error without the cause", rec.Body.String())
+	}
+	if !strings.Contains(logs.String(), "db down") {
+		t.Errorf("log = %q, want the underlying error logged", logs.String())
 	}
 }

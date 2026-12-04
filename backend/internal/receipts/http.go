@@ -3,6 +3,7 @@ package receipts
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 )
 
@@ -29,6 +30,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrScanFailed):
 		respondJSON(w, http.StatusUnprocessableEntity, errorBody(err.Error()))
 	default:
+		slog.Error("receipt request failed", "error", err)
 		respondJSON(w, http.StatusInternalServerError, errorBody("internal error"))
 	}
 }
