@@ -187,13 +187,15 @@ func TestLoad_WebhookSecretsSplitAndTrimmed(t *testing.T) {
 
 func TestLoad_AutopostConfidenceOutOfRange(t *testing.T) {
 	for _, v := range []string{"1.5", "-0.1", "abc"} {
-		withEnv(t, map[string]string{
-			"DATABASE_URL":               testDBURL,
-			"WA_AUTOPOST_MIN_CONFIDENCE": v,
-		}, func() {
-			if _, err := Load(); err == nil {
-				t.Errorf("Load() error = nil for WA_AUTOPOST_MIN_CONFIDENCE=%q, want an error", v)
-			}
+		t.Run(v, func(t *testing.T) {
+			withEnv(t, map[string]string{
+				"DATABASE_URL":               testDBURL,
+				"WA_AUTOPOST_MIN_CONFIDENCE": v,
+			}, func() {
+				if _, err := Load(); err == nil {
+					t.Errorf("Load() error = nil for WA_AUTOPOST_MIN_CONFIDENCE=%q, want an error", v)
+				}
+			})
 		})
 	}
 }
@@ -225,10 +227,12 @@ func TestLoad_WADefaults(t *testing.T) {
 func TestLoad_RejectsNonPositiveWALimits(t *testing.T) {
 	for _, k := range []string{"WA_DAILY_TEXT_LIMIT", "WA_DAILY_PHOTO_LIMIT"} {
 		for _, v := range []string{"0", "-3", "x"} {
-			withEnv(t, map[string]string{"DATABASE_URL": testDBURL, k: v}, func() {
-				if _, err := Load(); err == nil {
-					t.Errorf("Load() error = nil for %s=%q, want an error", k, v)
-				}
+			t.Run(k+"="+v, func(t *testing.T) {
+				withEnv(t, map[string]string{"DATABASE_URL": testDBURL, k: v}, func() {
+					if _, err := Load(); err == nil {
+						t.Errorf("Load() error = nil for %s=%q, want an error", k, v)
+					}
+				})
 			})
 		}
 	}
