@@ -20,7 +20,7 @@ func TestWorkersAIRun_PostsToRunPathAndReadsResultResponse(t *testing.T) {
 			var gotPath, gotAuth string
 			var body map[string]any
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				gotPath, gotAuth = r.URL.Path, r.Header.Get("Authorization")
+				gotPath, gotAuth = r.RequestURI, r.Header.Get("Authorization")
 				raw, _ := io.ReadAll(r.Body)
 				_ = json.Unmarshal(raw, &body)
 				_, _ = w.Write([]byte(reply))

@@ -13,6 +13,9 @@ import (
 
 const defaultTimeout = 45 * time.Second
 
+// maxResponseBytes bounds how much of a success reply is read.
+const maxResponseBytes = 4 << 20
+
 // ----- wire shapes shared by OpenAICompatible and WorkersAIRun -----
 
 // wireMessage.Content is `any`: a plain string for text-only messages, an
@@ -68,12 +71,17 @@ func postJSON(ctx context.Context, hc *http.Client, provider, url, token string,
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		// Never keep or read the error body: it may echo request data.
+		return nil, &StatusError{Provider: provider, Code: resp.StatusCode}
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("ai provider %q: read response: %w", provider, err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, &StatusError{Provider: provider, Code: resp.StatusCode}
+	if len(body) > maxResponseBytes {
+		return nil, fmt.Errorf("ai provider %q: response exceeds %d bytes: %w", provider, maxResponseBytes, errBadResponse)
 	}
 	return body, nil
 }

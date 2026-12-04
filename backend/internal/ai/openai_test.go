@@ -120,3 +120,15 @@ func TestOpenAICompatible_NoChoicesIsRetryable(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAICompatible_OversizedBodyIsRetryableBadResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"`))
+		_, _ = w.Write([]byte(strings.Repeat("a", maxResponseBytes+10)))
+	}))
+	defer srv.Close()
+	_, err := NewOpenAICompatible("p", srv.URL, "k", "m", nil).Complete(context.Background(), Request{})
+	if !errors.Is(err, errBadResponse) || !Retryable(err) {
+		t.Fatalf("err=%v", err)
+	}
+}
