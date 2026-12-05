@@ -45,6 +45,10 @@ type Pending struct {
 	// Merchant is the cleaned merchant name of a photo draft, shown in its
 	// confirm question; empty for text drafts.
 	Merchant string `json:"merchant,omitempty"`
+	// AskedAt is when the confirm question for this draft was last produced
+	// (engine clock). A photo draft is posted only by a "ya" received after
+	// it, so the user has seen the scanned values.
+	AskedAt time.Time `json:"asked_at"`
 	// PostingWAMID is set, and saved, before the first item is created: it is
 	// the wamid of the message whose handling is posting this draft. A retry
 	// of that message resumes from this draft without calling the AI.

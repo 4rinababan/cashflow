@@ -62,6 +62,9 @@ func TestPostgresSessionStore_Integration(t *testing.T) {
 			Missing:      []string{},
 			SourceWAMID:  "wamid.it",
 			NeedsConfirm: true,
+			FromPhoto:    true,
+			Merchant:     "Kopi Kenangan",
+			AskedAt:      at,
 		},
 		LastTxIDs: []string{"a", "b"},
 		LastTxAt:  &at,
@@ -72,7 +75,7 @@ func TestPostgresSessionStore_Integration(t *testing.T) {
 	must(err)
 	if len(got.History) != 2 || got.History[0].Text != "beli es 2000" || got.Pending == nil ||
 		got.Pending.Items[0].AmountMinor != 200000 || !got.Pending.Items[0].AmountInText || !got.Pending.NeedsConfirm ||
-		got.Pending.SourceWAMID != "wamid.it" || len(got.LastTxIDs) != 2 || got.LastTxAt == nil ||
+		got.Pending.SourceWAMID != "wamid.it" || !got.Pending.FromPhoto || got.Pending.Merchant != "Kopi Kenangan" || !got.Pending.AskedAt.Equal(at) || len(got.LastTxIDs) != 2 || got.LastTxAt == nil ||
 		!got.LastTxAt.Equal(at) || !got.ExpiresAt.Equal(exp) {
 		t.Fatalf("round trip = %+v", got)
 	}

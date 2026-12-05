@@ -926,3 +926,38 @@ func TestHandleText_YaMarksItsOwnWAMIDForFailedPostReply(t *testing.T) {
 		t.Fatalf("failed-post reply = %q %v", reply, err)
 	}
 }
+
+func (h *harness) sendAt(t *testing.T, wamid, text string, receivedAt time.Time) string {
+	t.Helper()
+	reply, err := h.e.HandleText(context.Background(), h.link, "Budi", InboundMessage{WAMID: wamid, FromPhone: h.link.PhoneE164, Kind: KindText, Body: text, ReceivedAt: receivedAt})
+	if err != nil {
+		t.Fatalf("HandleText(%q): %v", text, err)
+	}
+	return reply
+}
+
+func TestHandleImage_YaReceivedBeforeQuestionDoesNotPost(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	h.image(t, "wamid.photo", "")
+	if p := h.session(t).Pending; p == nil || !p.AskedAt.Equal(engineNow) {
+		t.Fatalf("asked at not recorded: %+v", p)
+	}
+
+	// "ya" typed during the scan (received before the question was sent).
+	h.now = engineNow.Add(2 * time.Second)
+	reply := h.sendAt(t, "wamid.early", "ya", engineNow.Add(-5*time.Second))
+	if len(h.led.inserted) != 0 {
+		t.Fatalf("early ya posted the photo draft")
+	}
+	if !strings.HasPrefix(reply, "Struk *Kopi Kenangan* terbaca:\n") || !strings.HasSuffix(reply, "Simpan? (ya/tidak)") {
+		t.Fatalf("reply = %q", reply)
+	}
+
+	h.now = engineNow.Add(time.Minute)
+	if reply := h.sendAt(t, "wamid.ya", "ya", engineNow.Add(time.Minute)); !strings.HasPrefix(reply, "✅ Tercatat, Budi:") {
+		t.Fatalf("reply = %q", reply)
+	}
+	if len(h.led.inserted) != 1 || h.led.inserted[0].ReceiptPhotoID != "photo-1" {
+		t.Fatalf("inserted = %+v", h.led.inserted)
+	}
+}

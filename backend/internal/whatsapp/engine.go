@@ -507,6 +507,7 @@ func (t *turn) decide(ctx context.Context, p *Pending, mi modelIntent, allowAuto
 		return t.post(ctx, p)
 	}
 	p.NeedsConfirm = true
+	p.AskedAt = t.now
 	t.sess.Pending = p
 	if p.FromPhoto {
 		return replyConfirmPhoto(p.Merchant, t.draftLines(p)), nil
@@ -546,6 +547,12 @@ func (t *turn) confirm(ctx context.Context) (string, error) {
 	}
 	if err := t.loadLists(ctx); err != nil {
 		return "", err
+	}
+	// A "ya" received before the photo draft's question was produced (meant
+	// for a draft the photo replaced, or typed during the scan) never posts
+	// it: the user has not seen the scanned values, so ask again.
+	if prev.FromPhoto && (prev.AskedAt.IsZero() || t.msg.ReceivedAt.Before(prev.AskedAt)) {
+		return t.askConfirmAgain(ctx)
 	}
 	p := *prev
 	p.Items = append([]DraftItem(nil), prev.Items...)
