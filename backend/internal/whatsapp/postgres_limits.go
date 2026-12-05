@@ -21,7 +21,7 @@ func (s *PostgresUsageStore) Count(ctx context.Context, userID, channel, kind st
 	var n int
 	err := s.pool.QueryRow(ctx, `
 		SELECT count(*) FROM ai_usage
-		WHERE user_id = $1 AND channel = $2 AND kind = $3 AND created_at >= $4`,
+		WHERE user_id = $1 AND channel = $2 AND kind = $3 AND status = 'ok' AND created_at >= $4`,
 		userID, channel, kind, since).Scan(&n)
 	return n, err
 }

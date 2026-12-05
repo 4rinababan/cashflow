@@ -86,9 +86,12 @@ func (f *fakeInbound) find(m InboundMessage) *fakeInboundRow {
 	return nil
 }
 
-func (f *fakeInbound) MarkDone(_ context.Context, m InboundMessage) error {
+func (f *fakeInbound) MarkDone(ctx context.Context, m InboundMessage) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.marks = append(f.marks, markCall{wamid: m.WAMID, done: true})
 	if f.doneErr != nil {
 		return f.doneErr
@@ -101,9 +104,12 @@ func (f *fakeInbound) MarkDone(_ context.Context, m InboundMessage) error {
 	return nil
 }
 
-func (f *fakeInbound) MarkFailed(_ context.Context, m InboundMessage, reason string, retry bool) error {
+func (f *fakeInbound) MarkFailed(ctx context.Context, m InboundMessage, reason string, retry bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.marks = append(f.marks, markCall{wamid: m.WAMID, reason: reason, retry: retry})
 	r := f.find(m)
 	if r == nil {
@@ -131,6 +137,17 @@ func (f *fakeInbound) PurgeBefore(context.Context, time.Time) (int, error) {
 	return 0, nil
 }
 
+func (f *fakeInbound) status(id string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.rows {
+		if r.msg.ID == id {
+			return r.status
+		}
+	}
+	return ""
+}
+
 func (f *fakeInbound) markList() []markCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -144,12 +161,27 @@ type fakeSender struct {
 	sent     []sentText
 	attempts int
 	err      error
+	// hang makes every send block until its context ends.
+	hang      bool
+	deadlines []time.Duration
 }
 
-func (f *fakeSender) SendText(_ context.Context, to, body, replyTo string) error {
+func (f *fakeSender) SendText(ctx context.Context, to, body, replyTo string) error {
+	f.mu.Lock()
+	f.attempts++
+	if dl, ok := ctx.Deadline(); ok {
+		f.deadlines = append(f.deadlines, time.Until(dl))
+	} else {
+		f.deadlines = append(f.deadlines, -1)
+	}
+	hang := f.hang
+	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.attempts++
 	if f.err != nil {
 		return f.err
 	}
@@ -180,7 +212,7 @@ func (f *fakeUsage) Count(_ context.Context, userID, channel, kind string, since
 	defer f.mu.Unlock()
 	n := 0
 	for _, r := range f.rows {
-		if r.userID == userID && r.channel == channel && r.kind == kind && !r.at.Before(since) {
+		if r.userID == userID && r.channel == channel && r.kind == kind && r.status == "ok" && !r.at.Before(since) {
 			n++
 		}
 	}
@@ -613,5 +645,124 @@ func TestWorker_StopsOnContextCancel(t *testing.T) {
 	defer h.in.mu.Unlock()
 	if h.in.requeues != 1 || h.in.purges != 1 {
 		t.Fatalf("requeues = %d, purges = %d, want 1 each at start", h.in.requeues, h.in.purges)
+	}
+}
+
+// --- fix round 1 -------------------------------------------------------------
+
+// panicOnceChat panics on its first call, then answers smalltalk.
+type panicOnceChat struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (c *panicOnceChat) Complete(context.Context, ai.Request) (ai.Response, error) {
+	c.mu.Lock()
+	c.calls++
+	n := c.calls
+	c.mu.Unlock()
+	if n == 1 {
+		panic("engine bug")
+	}
+	return ai.Response{Content: aiJSON("smalltalk", 0.9, "ok"), Provider: "fake"}, nil
+}
+
+func TestWorker_PanicIsRecoveredAndRowFailed(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.addLink(StatusActive)
+	clock := func() time.Time { return h.now }
+	chat := &panicOnceChat{}
+	engine := NewEngine(RecordProvider(chat), newMemorySessionStore(), newFakeLedger(), &fakeScanner{}, &fakePhotoSaver{}, &fakeMedia{}, 0.8, clock)
+	ls := NewLinkService(h.links, fakeUsers{}, fakeMembers{}, fakeAccounts{}, nil, clock)
+	w := NewWorker(h.in, ls, fakeUsers{}, engine, h.sender, h.usage, 50, 10, clock)
+	w.idle = time.Millisecond
+
+	h.in.add(InboundMessage{ID: "p1", WAMID: "wamid.p1", FromPhone: "081200000000", Kind: KindText, Body: "beli mie", ReceivedAt: engineNow})
+	h.in.add(InboundMessage{ID: "p2", WAMID: "wamid.p2", FromPhone: "081200000000", Kind: KindText, Body: "halo", ReceivedAt: engineNow.Add(time.Second)})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { w.Run(ctx); close(done) }()
+	deadline := time.After(5 * time.Second)
+	for h.in.status("p2") != "done" {
+		select {
+		case <-deadline:
+			cancel()
+			t.Fatalf("second message not processed; p1=%s p2=%s", h.in.status("p1"), h.in.status("p2"))
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	cancel()
+	<-done
+	if st := h.in.status("p1"); st != "failed" {
+		t.Fatalf("panicking message status = %s, want failed", st)
+	}
+	for _, mc := range h.in.markList() {
+		if mc.wamid == "wamid.p1" && mc.retry {
+			t.Fatalf("panicking message requeued: %+v", mc)
+		}
+	}
+	if s := h.sender.list(); len(s) != 1 || s[0].replyTo != "wamid.p2" {
+		t.Fatalf("sent = %+v", s)
+	}
+}
+
+func TestProcessOne_HangingSenderSettlesRow(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.addLink(StatusActive)
+	h.sender.hang = true
+	h.w.sendTimeout = 20 * time.Millisecond
+	h.chat.replies = []string{aiJSON("smalltalk", 0.9, "Halo!")}
+
+	m := h.msg(KindText, "halo")
+	h.process(t, m)
+
+	if st := h.in.status(m.ID); st != "failed" {
+		t.Fatalf("row status = %s, want failed", st)
+	}
+	if len(h.chat.reqs) != 1 {
+		t.Fatalf("AI calls = %d, want 1", len(h.chat.reqs))
+	}
+	if h.sender.attempts != 4 {
+		t.Fatalf("send attempts = %d, want 4", h.sender.attempts)
+	}
+	for _, d := range h.sender.deadlines {
+		if d < 0 || d > 20*time.Millisecond {
+			t.Fatalf("send attempt deadline %v, want own <= 20ms", d)
+		}
+	}
+}
+
+func TestProcessOne_ShortcutBypassesLimit(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.addLink(StatusActive)
+	for i := 0; i < 50; i++ {
+		h.usage.rows = append(h.usage.rows, usageRow{budi.ID, "whatsapp", "text", "fake", "ok", h.now})
+	}
+	h.process(t, h.msg(KindText, "Ya"))
+	h.wantLastReply(t, "Tidak ada transaksi yang menunggu konfirmasi, Budi Santoso.")
+	h.process(t, h.msg(KindText, "daftar "+whCode))
+	h.wantLastReply(t, "Halo Budi Santoso, nomor ini sudah terhubung ke Cashflow. Coba kirim: *beli kopi 25rb*")
+	h.wantNoAI(t)
+	if len(h.usage.rows) != 50 {
+		t.Fatalf("shortcut/DAFTAR recorded usage: %d rows", len(h.usage.rows))
+	}
+	h.process(t, h.msg(KindText, "beli kopi 25rb"))
+	h.wantLastReply(t, "Batas harian tercapai, Budi Santoso. Lanjut besok atau catat lewat aplikasi.")
+}
+
+func TestProcessOne_FailedRowsDoNotCountTowardLimit(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.addLink(StatusActive)
+	for i := 0; i < 49; i++ {
+		h.usage.rows = append(h.usage.rows, usageRow{budi.ID, "whatsapp", "text", "fake", "ok", h.now})
+	}
+	for i := 0; i < 20; i++ {
+		h.usage.rows = append(h.usage.rows, usageRow{budi.ID, "whatsapp", "text", "none", "failed", h.now})
+	}
+	h.chat.replies = []string{aiJSON("smalltalk", 0.9, "Halo!")}
+	h.process(t, h.msg(KindText, "halo"))
+	if len(h.chat.reqs) != 1 {
+		t.Fatalf("AI calls = %d, want 1 (failed rows must not use the limit)", len(h.chat.reqs))
 	}
 }

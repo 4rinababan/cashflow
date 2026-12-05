@@ -21,8 +21,9 @@ const (
 // UsageStore backs the per-user daily limits, the ai_usage audit rows and the
 // once-per-24h reply to unregistered numbers.
 type UsageStore interface {
-	// Count returns the user's ai_usage rows for channel and kind created at
-	// or after since.
+	// Count returns the user's status 'ok' ai_usage rows for channel and kind
+	// created at or after since (failed calls, e.g. during an AI outage, do
+	// not use up the daily limit).
 	Count(ctx context.Context, userID, channel, kind string, since time.Time) (int, error)
 	Record(ctx context.Context, userID, channel, kind, provider, status string) error
 	// ShouldReplyUnregistered atomically claims the reply slot of phone: true

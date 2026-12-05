@@ -46,14 +46,14 @@ func TestPostgresUsageStore_Integration(t *testing.T) {
 	must(s.Record(ctx, userID, "whatsapp", "text", "none", "failed"))
 	must(s.Record(ctx, userID, "whatsapp", "photo", "gemini", "ok"))
 	must(s.Record(ctx, userID, "app", "text", "gemini", "ok"))
-	// A row from yesterday does not count from today.
+	// Failed rows and a row from before since do not count.
 	_, err = pool.Exec(ctx, `INSERT INTO ai_usage (user_id, channel, kind, provider, status, created_at) VALUES ($1, 'whatsapp', 'text', 'gemini', 'ok', now() - interval '2 days')`, userID)
 	must(err)
 
 	for _, c := range []struct {
 		channel, kind string
 		want          int
-	}{{"whatsapp", "text", 2}, {"whatsapp", "photo", 1}, {"app", "text", 1}, {"app", "photo", 0}} {
+	}{{"whatsapp", "text", 1}, {"whatsapp", "photo", 1}, {"app", "text", 1}, {"app", "photo", 0}} {
 		n, err := s.Count(ctx, userID, c.channel, c.kind, since)
 		must(err)
 		if n != c.want {

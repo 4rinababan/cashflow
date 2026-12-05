@@ -15,18 +15,35 @@ const (
 	// stays well under the 5-minute stale requeue so a slow message is never
 	// handed to a second worker while the first still runs.
 	processTimeout = 2 * time.Minute
-	// finishTimeout bounds sending the reply and marking the row. It is
-	// detached from shutdown so a computed reply is still delivered.
-	finishTimeout = 15 * time.Second
-	idleWait      = time.Second
-	requeueEvery  = time.Minute
-	staleAfter    = 5 * time.Minute
-	purgeEvery    = time.Hour
-	purgeAfter    = 30 * 24 * time.Hour
+	// sendTimeout bounds each SendText attempt and markTimeout each
+	// MarkDone/MarkFailed. Both use contexts detached from the message
+	// deadline and from shutdown, so a computed reply is still delivered and
+	// the row is always settled (a row left processing would be requeued and
+	// the engine re-run).
+	sendTimeout  = 8 * time.Second
+	markTimeout  = 5 * time.Second
+	idleWait     = time.Second
+	requeueEvery = time.Minute
+	staleAfter   = 5 * time.Minute
+	purgeEvery   = time.Hour
+	purgeAfter   = 30 * 24 * time.Hour
 )
 
 // sendBackoff is the wait before each send retry (3 retries after the first try).
 var sendBackoff = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+
+// FinishBudget is the longest the finish phase of one message can take once
+// its engine work is done or cancelled: every send attempt timing out, the
+// waits between them, and the final mark. With the values above it is
+// 4*8s + 7s + 5s = 44s. Shutdown must wait at least this long for Run to
+// return before closing the database pool.
+var FinishBudget = func() time.Duration {
+	d := time.Duration(len(sendBackoff)+1)*sendTimeout + markTimeout
+	for _, b := range sendBackoff {
+		d += b
+	}
+	return d
+}()
 
 var daftarRe = regexp.MustCompile(`^(?i)daftar\s+(\d{6})$`)
 
@@ -35,6 +52,7 @@ const (
 	reasonProcessing = "processing error"
 	reasonEngine     = "engine failed after max attempts"
 	reasonSend       = "reply send failed"
+	reasonPanic      = "panic during processing"
 )
 
 const (
@@ -81,6 +99,8 @@ type Worker struct {
 	// Both are replaced in tests.
 	sleep func(ctx context.Context, d time.Duration) error
 	idle  time.Duration
+	// sendTimeout is the per-attempt send bound; replaced in tests.
+	sendTimeout time.Duration
 }
 
 func NewWorker(inbound InboundStore, links *LinkService, users UserLookup, engine *Engine, sender Sender, usage UsageStore, textLimit, photoLimit int, now func() time.Time) *Worker {
@@ -89,7 +109,7 @@ func NewWorker(inbound InboundStore, links *LinkService, users UserLookup, engin
 	}
 	return &Worker{
 		inbound: inbound, links: links, users: users, engine: engine, sender: sender, usage: usage,
-		textLimit: textLimit, photoLimit: photoLimit, now: now, sleep: sleepCtx, idle: idleWait,
+		textLimit: textLimit, photoLimit: photoLimit, now: now, sleep: sleepCtx, idle: idleWait, sendTimeout: sendTimeout,
 	}
 }
 
@@ -139,26 +159,57 @@ type outcome struct {
 
 // ProcessOne handles a message exactly as ClaimNext returned it (spec §7.3)
 // and always settles its row: done, failed, or back to pending for a retry.
+//
+// A panic while deciding (e.g. in the engine) is recovered: the message is
+// failed for good, since running it again would likely panic again.
 func (w *Worker) ProcessOne(ctx context.Context, m InboundMessage) error {
-	procCtx, cancel := context.WithTimeout(ctx, processTimeout)
-	out, err := w.decide(procCtx, m)
-	cancel()
-
-	finCtx, cancelFin := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
-	defer cancelFin()
+	out, panicked, err := w.decideSafely(ctx, m)
+	// detached outlives the message deadline and shutdown; every use below
+	// adds its own short timeout.
+	detached := context.WithoutCancel(ctx)
+	if panicked {
+		return w.settle(m, w.mark(detached, m, false, reasonPanic), err)
+	}
 	if err != nil {
-		return w.settle(m, w.inbound.MarkFailed(finCtx, m, reasonProcessing, true), err)
+		return w.settle(m, w.mark(detached, m, true, reasonProcessing), err)
 	}
 	if out.reply != "" {
-		if serr := w.send(finCtx, m, out.reply); serr != nil {
+		if serr := w.send(detached, m, out.reply); serr != nil {
 			// The engine already ran: never retry the message itself.
-			return w.settle(m, w.inbound.MarkFailed(finCtx, m, reasonSend, false), fmt.Errorf("send reply: %w", serr))
+			return w.settle(m, w.mark(detached, m, false, reasonSend), fmt.Errorf("send reply: %w", serr))
 		}
 	}
 	if out.failed {
-		return w.settle(m, w.inbound.MarkFailed(finCtx, m, reasonEngine, false), nil)
+		return w.settle(m, w.mark(detached, m, false, reasonEngine), nil)
 	}
-	return w.settle(m, w.inbound.MarkDone(finCtx, m), nil)
+	return w.settle(m, w.markDone(detached, m), nil)
+}
+
+// decideSafely runs decide under the message deadline and turns a panic into
+// an error. Only the wamid and the panic value are logged, never the body.
+func (w *Worker) decideSafely(ctx context.Context, m InboundMessage) (out outcome, panicked bool, err error) {
+	procCtx, cancel := context.WithTimeout(ctx, processTimeout)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("whatsapp worker: panic while processing message", "wamid", m.WAMID, "panic", fmt.Sprint(r))
+			out, panicked, err = outcome{}, true, fmt.Errorf("panic: %v", r)
+		}
+	}()
+	out, err = w.decide(procCtx, m)
+	return out, false, err
+}
+
+func (w *Worker) markDone(ctx context.Context, m InboundMessage) error {
+	ctx, cancel := context.WithTimeout(ctx, markTimeout)
+	defer cancel()
+	return w.inbound.MarkDone(ctx, m)
+}
+
+func (w *Worker) mark(ctx context.Context, m InboundMessage, retry bool, reason string) error {
+	ctx, cancel := context.WithTimeout(ctx, markTimeout)
+	defer cancel()
+	return w.inbound.MarkFailed(ctx, m, reason, retry)
 }
 
 // settle combines the processing error with the result of marking the row.
@@ -171,10 +222,13 @@ func (w *Worker) settle(m InboundMessage, markErr, procErr error) error {
 	return errors.Join(procErr, markErr)
 }
 
-// send tries the reply once plus one retry per sendBackoff entry.
+// send tries the reply once plus one retry per sendBackoff entry, each
+// attempt bounded by its own sendTimeout.
 func (w *Worker) send(ctx context.Context, m InboundMessage, body string) error {
 	for i := 0; ; i++ {
-		err := w.sender.SendText(ctx, m.FromPhone, body, m.WAMID)
+		attemptCtx, cancel := context.WithTimeout(ctx, w.sendTimeout)
+		err := w.sender.SendText(attemptCtx, m.FromPhone, body, m.WAMID)
+		cancel()
 		if err == nil {
 			return nil
 		}
@@ -277,6 +331,20 @@ func (w *Worker) active(ctx context.Context, m InboundMessage, link Link) (outco
 	var limit int
 	switch m.Kind {
 	case KindText:
+		body := strings.TrimSpace(m.Body)
+		if daftarRe.MatchString(body) {
+			// Already linked: answer without the engine, the limit or a usage row.
+			return outcome{reply: replyLinked(name)}, nil
+		}
+		if shortcut(body) != "" {
+			// ya/tidak/batal are handled literally by the engine without an AI
+			// call, so they bypass the limit and are not recorded.
+			reply, err := w.engine.HandleText(ctx, link, name, m)
+			if err != nil {
+				return w.engineFailed(ctx, m, link, name, err, "", nil)
+			}
+			return outcome{reply: reply}, nil
+		}
 		kind, limit = usageKindText, w.textLimit
 	case KindImage:
 		kind, limit = usageKindPhoto, w.photoLimit
@@ -299,23 +367,32 @@ func (w *Worker) active(ctx context.Context, m InboundMessage, link Link) (outco
 		reply, err = w.engine.HandleImage(engCtx, link, name, m)
 	}
 	if err != nil {
-		// Shutdown (not our own deadline): requeue quietly, record nothing.
-		if errors.Is(ctx.Err(), context.Canceled) || m.Attempts < maxAttempts {
-			return outcome{}, fmt.Errorf("engine: %w", err)
-		}
-		slog.Error("whatsapp worker: engine failed on final attempt", "wamid", m.WAMID, "error", err)
-		w.record(ctx, link.UserID, kind, probe, true)
-		notice, ferr := w.engine.FailedPostReply(ctx, link, name, m.WAMID)
-		if ferr != nil {
-			slog.Error("whatsapp worker: failed-post reply unavailable", "wamid", m.WAMID, "error", ferr)
-		}
-		if notice == "" {
-			notice = replyNotProcessed(name)
-		}
-		return outcome{reply: notice, failed: true}, nil
+		return w.engineFailed(ctx, m, link, name, err, kind, probe)
 	}
 	w.record(ctx, link.UserID, kind, probe, false)
 	return outcome{reply: reply}, nil
+}
+
+// engineFailed handles an engine error: requeue on shutdown or while
+// attempts remain; on the final attempt record the failure (when kind is
+// set), and answer with the engine's failed-post notice or a generic one.
+func (w *Worker) engineFailed(ctx context.Context, m InboundMessage, link Link, name string, err error, kind string, probe *providerProbe) (outcome, error) {
+	// Shutdown (not our own deadline): requeue quietly, record nothing.
+	if errors.Is(ctx.Err(), context.Canceled) || m.Attempts < maxAttempts {
+		return outcome{}, fmt.Errorf("engine: %w", err)
+	}
+	slog.Error("whatsapp worker: engine failed on final attempt", "wamid", m.WAMID, "error", err)
+	if kind != "" {
+		w.record(ctx, link.UserID, kind, probe, true)
+	}
+	notice, ferr := w.engine.FailedPostReply(ctx, link, name, m.WAMID)
+	if ferr != nil {
+		slog.Error("whatsapp worker: failed-post reply unavailable", "wamid", m.WAMID, "error", ferr)
+	}
+	if notice == "" {
+		notice = replyNotProcessed(name)
+	}
+	return outcome{reply: notice, failed: true}, nil
 }
 
 // record writes the message's ai_usage row. A write failure is logged, not

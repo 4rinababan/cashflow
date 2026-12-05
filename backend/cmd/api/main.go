@@ -274,15 +274,26 @@ func run() error {
 		slog.Info("shutdown signal received")
 	case serveErr = <-errCh:
 	}
-	// Stop the background jobs (also when serving failed) and let in-flight
-	// work finish or cancel before the HTTP server and the pool go away.
+	// Shutdown order (also when serving failed):
+	//  1. stop() cancels ctx: the WhatsApp worker claims nothing new and its
+	//     in-flight engine work is cancelled (the row goes back to pending); a
+	//     reply already computed is still sent and its row settled, which takes
+	//     at most whatsapp.FinishBudget (44s); the photo sweep stops.
+	//  2. Wait for those goroutines for backgroundStopBudget (FinishBudget plus
+	//     10s for the cancelled work to unwind), so the deferred pool.Close
+	//     never runs under an in-flight message.
+	//  3. srv.Shutdown gets its own 10s.
+	// The container's stop grace period must exceed their sum (about 64s).
 	stop()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	waitBackground(shutdownCtx, &background)
+	backgroundStopBudget := whatsapp.FinishBudget + 10*time.Second
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), backgroundStopBudget)
+	defer cancelWait()
+	waitBackground(waitCtx, &background)
 	if serveErr != nil {
 		return serveErr
 	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	return srv.Shutdown(shutdownCtx)
 }
 
