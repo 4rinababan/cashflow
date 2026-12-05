@@ -99,11 +99,4 @@ func casResult(tag pgconn.CommandTag, err error) error {
 	return nil
 }
 
-func (s *PostgresLinkStore) RecordAttempt(ctx context.Context, id string) (Link, error) {
-	return scanLink(s.pool.QueryRow(ctx, `
-		UPDATE whatsapp_links SET verify_attempts = verify_attempts + 1
-		WHERE id = $1 AND status = 'pending'
-		RETURNING `+linkCols, id))
-}
-
 var _ LinkStore = (*PostgresLinkStore)(nil)

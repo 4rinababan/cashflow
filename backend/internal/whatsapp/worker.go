@@ -45,7 +45,9 @@ var FinishBudget = func() time.Duration {
 	return d
 }()
 
-var daftarRe = regexp.MustCompile(`^(?i)daftar\s+(\d{6})$`)
+// daftarRe matches the registration command. A trailing code
+// from the old email flow ("DAFTAR 123456") is still accepted and ignored.
+var daftarRe = regexp.MustCompile(`^(?i)daftar(\s+\d{6})?$`)
 
 // MarkFailed reasons: fixed classes, never message content.
 const (
@@ -57,17 +59,13 @@ const (
 
 const (
 	replyUnregistered    = "Nomor ini belum terdaftar di Cashflow. Hubungi admin."
-	replyFinishVerify    = "Selesaikan verifikasi: kirim DAFTAR <kode> dari email Anda."
-	replyCodeNotValid    = "Kode tidak berlaku. Minta admin mengirim ulang kode."
+	replyFinishVerify    = "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Cashflow."
+	replyPendingExpired  = "Pendaftaran nomor ini sudah kedaluwarsa. Minta admin memperpanjangnya."
 	replyUnsupportedKind = "Saat ini saya hanya bisa membaca teks dan foto struk."
 )
 
 func replyLinked(n string) string {
 	return "Halo " + n + ", nomor ini sudah terhubung ke Cashflow. Coba kirim: *beli kopi 25rb*"
-}
-
-func replyWrongCode(remaining int) string {
-	return fmt.Sprintf("Kode salah. Sisa percobaan: %d.", remaining)
 }
 
 func replyDailyLimit(n string) string {
@@ -302,46 +300,32 @@ func (w *Worker) unregistered(ctx context.Context, phone string) (outcome, error
 	return outcome{reply: replyUnregistered}, nil
 }
 
-// pending accepts only "DAFTAR <6 digits>"; no AI is involved.
+// pending accepts only DAFTAR, which activates the link; no AI is involved.
 func (w *Worker) pending(ctx context.Context, m InboundMessage, phone string, link Link) (outcome, error) {
-	if m.Kind != KindText {
+	if m.Kind != KindText || !daftarRe.MatchString(strings.TrimSpace(m.Body)) {
 		return outcome{reply: replyFinishVerify}, nil
 	}
-	match := daftarRe.FindStringSubmatch(strings.TrimSpace(m.Body))
-	if match == nil {
-		return outcome{reply: replyFinishVerify}, nil
-	}
-	// Looked up first: once Verify activates the link a retry would no
-	// longer see it pending.
+	// Looked up first: once Activate succeeds a retry would no longer see
+	// the link pending.
 	u, err := w.users.GetByID(ctx, link.UserID)
 	if err != nil {
 		return outcome{}, fmt.Errorf("get link user: %w", err)
 	}
-	_, err = w.links.Verify(ctx, phone, match[1])
+	_, err = w.links.Activate(ctx, phone)
 	switch {
 	case err == nil:
-		slog.Info("whatsapp worker: link verified", "link_id", link.ID, "phone", maskPhone(phone))
+		slog.Info("whatsapp worker: link activated", "link_id", link.ID, "phone", maskPhone(phone))
 		return outcome{reply: replyLinked(u.DisplayName)}, nil
-	case errors.Is(err, ErrCodeInvalid):
-		return w.wrongCode(ctx, phone)
-	case errors.Is(err, ErrCodeExpired), errors.Is(err, ErrCodeLocked):
-		return outcome{reply: replyCodeNotValid}, nil
+	case errors.Is(err, ErrPendingExpired):
+		return outcome{reply: replyPendingExpired}, nil
+	case errors.Is(err, ErrNotWorkspaceMember):
+		return w.removedMember(ctx, phone, link)
+	case errors.Is(err, ErrNotFound):
+		// Deactivated meanwhile.
+		return w.unregistered(ctx, phone)
 	default:
-		return outcome{}, fmt.Errorf("verify code: %w", err)
+		return outcome{}, fmt.Errorf("activate link: %w", err)
 	}
-}
-
-// wrongCode reports the attempts left, read back after the failed Verify
-// counted this one.
-func (w *Worker) wrongCode(ctx context.Context, phone string) (outcome, error) {
-	l, err := w.links.FindOpenByPhone(ctx, phone)
-	if errors.Is(err, ErrNotFound) || (err == nil && l.Status != StatusPending) {
-		return outcome{reply: replyCodeNotValid}, nil
-	}
-	if err != nil {
-		return outcome{}, fmt.Errorf("re-read link: %w", err)
-	}
-	return outcome{reply: replyWrongCode(max(0, maxCodeAttempts-l.VerifyAttempts))}, nil
 }
 
 func (w *Worker) active(ctx context.Context, m InboundMessage, link Link) (outcome, error) {

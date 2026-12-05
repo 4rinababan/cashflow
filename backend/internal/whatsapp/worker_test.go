@@ -325,7 +325,7 @@ func newWorkerHarness(t *testing.T, sessions SessionStore) *workerHarness {
 
 // newWorker builds a worker over the harness stores with the given engine.
 func (h *workerHarness) newWorker(engine *Engine, clock func() time.Time) *Worker {
-	ls := NewLinkService(h.links, fakeUsers{}, h.members, fakeAccounts{}, nil, clock)
+	ls := NewLinkService(h.links, fakeUsers{}, h.members, fakeAccounts{}, clock)
 	return NewWorker(h.in, ls, fakeUsers{}, engine, h.sender, h.usage, h.purger, 50, 10, clock)
 }
 
@@ -415,13 +415,13 @@ func TestProcessOne_PendingOnlyAcceptsDaftar(t *testing.T) {
 	h.addLink(StatusPending)
 
 	h.process(t, h.msg(KindText, "beli kopi 25rb"))
-	h.wantLastReply(t, "Selesaikan verifikasi: kirim DAFTAR <kode> dari email Anda.")
+	h.wantLastReply(t, "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Cashflow.")
 	h.process(t, h.msg(KindImage, ""))
-	h.wantLastReply(t, "Selesaikan verifikasi: kirim DAFTAR <kode> dari email Anda.")
+	h.wantLastReply(t, "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Cashflow.")
 	h.process(t, h.msg(KindText, "daftar 1234567"))
-	h.wantLastReply(t, "Selesaikan verifikasi: kirim DAFTAR <kode> dari email Anda.")
+	h.wantLastReply(t, "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Cashflow.")
 
-	if l := h.links.links[whLinkID]; l.Status != StatusPending || l.VerifyAttempts != 0 {
+	if l := h.links.links[whLinkID]; l.Status != StatusPending {
 		t.Fatalf("link = %+v", l)
 	}
 	h.wantNoAI(t)
@@ -446,33 +446,37 @@ func TestProcessOne_DaftarActivates(t *testing.T) {
 	h.wantNoAI(t)
 }
 
-func TestProcessOne_WrongCodeShowsRemaining(t *testing.T) {
+func TestProcessOne_PlainDaftarActivates(t *testing.T) {
 	h := newWorkerHarness(t, nil)
 	h.addLink(StatusPending)
+	h.process(t, h.msg(KindText, "DAFTAR"))
+	h.wantLastReply(t, "Halo Budi Santoso, nomor ini sudah terhubung ke Cashflow. Coba kirim: *beli kopi 25rb*")
+	if l := h.links.links[whLinkID]; l.Status != StatusActive {
+		t.Fatalf("status = %s", l.Status)
+	}
+	h.wantNoAI(t)
+}
 
-	h.process(t, h.msg(KindText, "DAFTAR 000000"))
-	h.wantLastReply(t, "Kode salah. Sisa percobaan: 4.")
-	h.process(t, h.msg(KindText, "DAFTAR 000001"))
-	h.wantLastReply(t, "Kode salah. Sisa percobaan: 3.")
-	h.process(t, h.msg(KindText, "DAFTAR 000002"))
-	h.process(t, h.msg(KindText, "DAFTAR 000003"))
-	h.wantLastReply(t, "Kode salah. Sisa percobaan: 1.")
-	// The fifth wrong code locks the link; so does every later try.
-	h.process(t, h.msg(KindText, "DAFTAR 000004"))
-	h.wantLastReply(t, "Kode tidak berlaku. Minta admin mengirim ulang kode.")
-	h.process(t, h.msg(KindText, "DAFTAR "+whCode))
-	h.wantLastReply(t, "Kode tidak berlaku. Minta admin mengirim ulang kode.")
-	if l := h.links.links[whLinkID]; l.Status != StatusPending {
+func TestProcessOne_DaftarFromRemovedMemberDeactivates(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.addLink(StatusPending)
+	h.members.notMember = true
+	h.process(t, h.msg(KindText, "daftar"))
+	h.wantLastReply(t, "Nomor ini belum terdaftar di Cashflow. Hubungi admin.")
+	if l := h.links.links[whLinkID]; l.Status != StatusDeactivated {
 		t.Fatalf("status = %s", l.Status)
 	}
 }
 
-func TestProcessOne_ExpiredCode(t *testing.T) {
+func TestProcessOne_ExpiredPending(t *testing.T) {
 	h := newWorkerHarness(t, nil)
 	h.addLink(StatusPending)
 	h.now = h.now.Add(2 * time.Hour)
-	h.process(t, h.msg(KindText, "DAFTAR "+whCode))
-	h.wantLastReply(t, "Kode tidak berlaku. Minta admin mengirim ulang kode.")
+	h.process(t, h.msg(KindText, "DAFTAR"))
+	h.wantLastReply(t, "Pendaftaran nomor ini sudah kedaluwarsa. Minta admin memperpanjangnya.")
+	if l := h.links.links[whLinkID]; l.Status != StatusPending {
+		t.Fatalf("status = %s", l.Status)
+	}
 }
 
 func TestProcessOne_DailyTextLimit(t *testing.T) {

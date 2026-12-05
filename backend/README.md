@@ -141,7 +141,7 @@ Design and decisions: `docs/adr/0003-whatsapp-channel.md`; ops steps:
   registered (404) when `KIRIMDEV_API_KEY` is empty; a partial KirimDev
   config fails startup.
 - Admin registers numbers at `/admin/whatsapp` (Basic Auth); the user
-  verifies with an emailed code.
+  activates it by sending `DAFTAR` from that number within 24 h.
 - `GET /workspaces/{id}/transactions/{id}/receipt` returns a 5-minute
   presigned URL for the stored photo (404 when R2 is not configured or the
   transaction has no photo). `POST /receipts/scan` also stores the photo when

@@ -120,7 +120,7 @@ func NewRouter(deps Deps) http.Handler {
 		if h := deps.WhatsAppAdmin; h != nil {
 			mux.Handle("GET /admin/whatsapp", requireAdmin(h.Page()))
 			mux.Handle("POST /admin/whatsapp/links", requireAdmin(h.CreateLink()))
-			mux.Handle("POST /admin/whatsapp/links/{id}/resend", requireAdmin(h.Resend()))
+			mux.Handle("POST /admin/whatsapp/links/{id}/renew", requireAdmin(h.Renew()))
 			mux.Handle("POST /admin/whatsapp/links/{id}/deactivate", requireAdmin(h.Deactivate()))
 		}
 	}

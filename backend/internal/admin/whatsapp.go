@@ -29,7 +29,7 @@ const (
 type WhatsAppLinks interface {
 	List(ctx context.Context) ([]whatsapp.Link, error)
 	Register(ctx context.Context, rawPhone, userEmail, workspaceID, defaultAccountID string) (whatsapp.Link, error)
-	ResendCode(ctx context.Context, linkID string) error
+	Renew(ctx context.Context, linkID string) error
 	Deactivate(ctx context.Context, linkID string) error
 }
 
@@ -63,20 +63,19 @@ func NewWhatsAppHandler(d WhatsAppDeps) *WhatsAppHandler { return &WhatsAppHandl
 
 // flash messages are chosen by fixed key; the query string never carries text.
 var flashMessages = map[string]string{
-	"created":          "Link dibuat dan kode dikirim lewat email.",
-	"resent":           "Kode baru dikirim lewat email.",
-	"deactivated":      "Link dinonaktifkan.",
-	"invalid_phone":    "Nomor telepon tidak valid.",
-	"phone_taken":      "Nomor sudah terhubung.",
-	"unknown_user":     "Email pengguna tidak ditemukan.",
-	"not_member":       "Pengguna bukan anggota workspace itu.",
-	"invalid_account":  "Akun tidak valid atau diarsipkan.",
-	"bad_request":      "Isian tidak valid.",
-	"mail_unavailable": "Email belum dikonfigurasi; tidak bisa mengirim kode.",
-	"not_found":        "Link tidak ditemukan.",
-	"not_pending":      "Link ini tidak sedang menunggu verifikasi.",
-	"email_failed":     "Email kode gagal dikirim.",
-	"error":            "Terjadi kesalahan.",
+	"created":         "Nomor didaftarkan. Minta pengguna mengirim DAFTAR dari nomor itu dalam 24 jam.",
+	"renewed":         "Batas waktu DAFTAR diperpanjang 24 jam.",
+	"deactivated":     "Link dinonaktifkan.",
+	"invalid_phone":   "Nomor telepon tidak valid.",
+	"phone_taken":     "Nomor sudah terhubung.",
+	"unknown_user":    "Email pengguna tidak ditemukan.",
+	"not_member":      "Pengguna bukan anggota workspace itu.",
+	"invalid_account": "Akun tidak valid atau diarsipkan.",
+	"bad_request":     "Isian tidak valid.",
+	"not_found":       "Link tidak ditemukan.",
+	"not_pending":     "Link ini tidak sedang menunggu DAFTAR.",
+	"internal_error":  "Terjadi kesalahan server; coba lagi.",
+	"error":           "Terjadi kesalahan.",
 }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -196,20 +195,18 @@ func (h *WhatsAppHandler) CreateLink() http.Handler {
 			h.render(w, r, http.StatusBadRequest, "not_member", email)
 		case errors.Is(err, whatsapp.ErrInvalidAccount):
 			h.render(w, r, http.StatusBadRequest, "invalid_account", email)
-		case errors.Is(err, whatsapp.ErrMailNotConfigured):
-			h.render(w, r, http.StatusServiceUnavailable, "mail_unavailable", email)
 		case errors.Is(err, whatsapp.ErrPhoneTaken):
 			h.render(w, r, http.StatusConflict, "phone_taken", email)
 		default:
 			slog.Error("whatsapp admin: register link", "error", err)
-			h.render(w, r, http.StatusBadGateway, "email_failed", email)
+			h.render(w, r, http.StatusInternalServerError, "internal_error", email)
 		}
 	}))
 }
 
-// Resend handles POST /admin/whatsapp/links/{id}/resend.
-func (h *WhatsAppHandler) Resend() http.Handler {
-	return h.linkAction("resent", h.d.Links.ResendCode)
+// Renew handles POST /admin/whatsapp/links/{id}/renew.
+func (h *WhatsAppHandler) Renew() http.Handler {
+	return h.linkAction("renewed", h.d.Links.Renew)
 }
 
 // Deactivate handles POST /admin/whatsapp/links/{id}/deactivate.
@@ -229,13 +226,11 @@ func (h *WhatsAppHandler) linkAction(okKey string, act func(context.Context, str
 			redirectFlash(w, r, okKey)
 		case errors.Is(err, whatsapp.ErrNotFound):
 			h.render(w, r, http.StatusNotFound, "not_found", "")
-		case errors.Is(err, whatsapp.ErrMailNotConfigured):
-			h.render(w, r, http.StatusServiceUnavailable, "mail_unavailable", "")
 		case errors.Is(err, whatsapp.ErrLinkNotPending):
 			h.render(w, r, http.StatusConflict, "not_pending", "")
 		default:
 			slog.Error("whatsapp admin: link action", "action", okKey, "error", err)
-			h.render(w, r, http.StatusBadGateway, "email_failed", "")
+			h.render(w, r, http.StatusInternalServerError, "internal_error", "")
 		}
 	}))
 }
@@ -309,7 +304,7 @@ var whatsappTemplate = template.Must(template.New("whatsapp").Parse(`<!doctype h
     <input type="hidden" name="email" value="{{.Email}}">
     <input type="text" name="phone" placeholder="0812…" required>
     <select name="account" required>{{range .Options}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select>
-    <button type="submit">Daftarkan &amp; kirim kode</button>
+    <button type="submit">Daftarkan</button>
   </form>
   {{else if .Email}}<p class="empty">Tidak ada akun aktif untuk email ini.</p>{{end}}
 </section>
@@ -325,7 +320,7 @@ var whatsappTemplate = template.Must(template.New("whatsapp").Parse(`<!doctype h
       <td>{{.PhoneE164}}</td><td>{{.UserEmail}}</td><td>{{.Status}}</td><td>{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
       <td>
         {{if eq (printf "%s" .Status) "pending"}}
-        <form class="inline" method="post" action="/admin/whatsapp/links/{{.ID}}/resend"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Kirim ulang kode</button></form>
+        <form class="inline" method="post" action="/admin/whatsapp/links/{{.ID}}/renew"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Perpanjang 24 jam</button></form>
         {{end}}
         {{if ne (printf "%s" .Status) "deactivated"}}
         <form class="inline" method="post" action="/admin/whatsapp/links/{{.ID}}/deactivate"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Nonaktifkan</button></form>

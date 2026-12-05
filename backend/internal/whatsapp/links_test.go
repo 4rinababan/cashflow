@@ -3,14 +3,11 @@ package whatsapp
 import (
 	"context"
 	"errors"
-	"regexp"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"cashflow-backend/internal/ledger"
-	"cashflow-backend/internal/mail"
 	"cashflow-backend/internal/users"
 	"cashflow-backend/internal/workspaces"
 )
@@ -98,17 +95,6 @@ func (f *fakeLinkStore) Deactivate(_ context.Context, id string) error {
 	f.links[id] = l
 	return nil
 }
-func (f *fakeLinkStore) RecordAttempt(_ context.Context, id string) (Link, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	l, ok := f.links[id]
-	if !ok || l.Status != StatusPending {
-		return Link{}, ErrNotFound
-	}
-	l.VerifyAttempts++
-	f.links[id] = l
-	return l, nil
-}
 
 type fakeUsers struct{}
 
@@ -149,40 +135,10 @@ func (fakeAccounts) GetAccount(_ context.Context, ws, id string) (ledger.Account
 	return ledger.AccountBalance{}, ledger.ErrNotFound
 }
 
-type fakeMailer struct {
-	mu   sync.Mutex
-	sent []mail.Message
-	err  error
-}
-
-func (m *fakeMailer) Send(_ context.Context, msg mail.Message) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.err != nil {
-		return m.err
-	}
-	m.sent = append(m.sent, msg)
-	return nil
-}
-
-var codeRe = regexp.MustCompile(`DAFTAR (\d{6})`)
-
-func newSvc() (*LinkService, *fakeLinkStore, *fakeMailer, *time.Time) {
-	st, ml := newFakeLinkStore(), &fakeMailer{}
+func newSvc() (*LinkService, *fakeLinkStore, *time.Time) {
+	st := newFakeLinkStore()
 	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	return NewLinkService(st, fakeUsers{}, fakeMembers{}, fakeAccounts{}, ml, func() time.Time { return now }), st, ml, &now
-}
-
-func lastCode(t *testing.T, ml *fakeMailer) string {
-	t.Helper()
-	if len(ml.sent) == 0 {
-		t.Fatal("no email sent")
-	}
-	m := codeRe.FindStringSubmatch(ml.sent[len(ml.sent)-1].TextBody)
-	if m == nil {
-		t.Fatalf("no code in %q", ml.sent[len(ml.sent)-1].TextBody)
-	}
-	return m[1]
+	return NewLinkService(st, fakeUsers{}, fakeMembers{}, fakeAccounts{}, func() time.Time { return now }), st, &now
 }
 
 const phone = "081200000000"
@@ -197,15 +153,15 @@ func register(t *testing.T, s *LinkService) Link {
 }
 
 func TestRegister_RejectsNonMemberWorkspace(t *testing.T) {
-	s, _, ml, _ := newSvc()
+	s, st, _ := newSvc()
 	_, err := s.Register(context.Background(), phone, "budi@example.com", "ws2", "acc1")
-	if !errors.Is(err, ErrNotWorkspaceMember) || len(ml.sent) != 0 {
-		t.Fatalf("err = %v sent=%d", err, len(ml.sent))
+	if !errors.Is(err, ErrNotWorkspaceMember) || len(st.links) != 0 {
+		t.Fatalf("err = %v links=%d", err, len(st.links))
 	}
 }
 
 func TestRegister_RejectsAccountFromOtherWorkspace(t *testing.T) {
-	s, _, _, _ := newSvc()
+	s, _, _ := newSvc()
 	_, err := s.Register(context.Background(), phone, "budi@example.com", "ws1", "accOther")
 	if !errors.Is(err, ErrInvalidAccount) {
 		t.Fatalf("err = %v", err)
@@ -213,7 +169,7 @@ func TestRegister_RejectsAccountFromOtherWorkspace(t *testing.T) {
 }
 
 func TestRegister_RejectsArchivedAccount(t *testing.T) {
-	s, _, _, _ := newSvc()
+	s, _, _ := newSvc()
 	_, err := s.Register(context.Background(), phone, "budi@example.com", "ws1", "accArchived")
 	if !errors.Is(err, ErrInvalidAccount) {
 		t.Fatalf("err = %v", err)
@@ -221,7 +177,7 @@ func TestRegister_RejectsArchivedAccount(t *testing.T) {
 }
 
 func TestRegister_RejectsTakenPhoneBadPhoneUnknownUser(t *testing.T) {
-	s, _, _, _ := newSvc()
+	s, _, _ := newSvc()
 	register(t, s)
 	if _, err := s.Register(context.Background(), "+6281200000000", "budi@example.com", "ws1", "acc1"); !errors.Is(err, ErrPhoneTaken) {
 		t.Fatalf("taken: %v", err)
@@ -234,158 +190,96 @@ func TestRegister_RejectsTakenPhoneBadPhoneUnknownUser(t *testing.T) {
 	}
 }
 
-func TestRegister_EmailsCodeToAccountEmail(t *testing.T) {
-	s, st, ml, _ := newSvc()
+func TestRegister_CreatesPendingLinkWithoutTokenMaterial(t *testing.T) {
+	s, st, now := newSvc()
 	l := register(t, s)
-	if len(ml.sent) != 1 {
-		t.Fatalf("sent %d", len(ml.sent))
-	}
-	m := ml.sent[0]
-	code := lastCode(t, ml)
-	if m.To != "budi@example.com" || m.Subject != "Kode verifikasi WhatsApp Cashflow" {
-		t.Fatalf("msg = %+v", m)
-	}
-	want := "Halo Budi Santoso, nomor +6281200000000 akan dihubungkan ke akun Cashflow Anda. Kirim pesan berikut dari WhatsApp nomor tersebut ke nomor Cashflow: DAFTAR " + code + ". Kode berlaku 24 jam. Abaikan email ini jika Anda tidak memintanya."
-	if m.TextBody != want {
-		t.Fatalf("body = %q", m.TextBody)
-	}
 	if l.Status != StatusPending || l.PhoneE164 != "+6281200000000" {
 		t.Fatalf("link = %+v", l)
 	}
-	if strings.Contains(l.VerifyCodeHash, code) || l.VerifyCodeHash != "" {
-		t.Fatalf("returned link leaks code material: %+v", l)
+	if l.VerifyCodeHash != "" || l.VerifyExpiresAt != nil {
+		t.Fatalf("returned link leaks token material: %+v", l)
 	}
-	if st.links[l.ID].VerifyCodeHash == "" || st.links[l.ID].VerifyCodeHash == code {
-		t.Fatal("stored hash missing or plaintext")
+	stored := st.links[l.ID]
+	if len(stored.VerifyCodeHash) != 64 || stored.VerifyExpiresAt == nil || !stored.VerifyExpiresAt.Equal(now.Add(24*time.Hour)) {
+		t.Fatalf("stored = %+v", stored)
 	}
 }
 
-func TestRegister_EmailFailureDoesNotLeavePendingLink(t *testing.T) {
-	s, st, ml, _ := newSvc()
-	ml.err = errors.New("smtp down")
-	if _, err := s.Register(context.Background(), phone, "budi@example.com", "ws1", "acc1"); err == nil {
-		t.Fatal("want error")
-	}
-	if _, err := st.FindOpenByPhone(context.Background(), "+6281200000000"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("link left open: %v", err)
-	}
-	ml.err = nil
-	register(t, s) // phone is free again
-}
-
-func TestVerify_CorrectCodeActivates(t *testing.T) {
-	s, st, ml, _ := newSvc()
+func TestActivate_PendingLinkBecomesActive(t *testing.T) {
+	s, st, _ := newSvc()
 	l := register(t, s)
-	got, err := s.Verify(context.Background(), "6281200000000", lastCode(t, ml))
+	got, err := s.Activate(context.Background(), "6281200000000")
 	if err != nil || got.Status != StatusActive || got.VerifyCodeHash != "" || got.VerifyExpiresAt != nil {
 		t.Fatalf("got %+v err %v", got, err)
 	}
-	if st.links[l.ID].VerifyCodeHash != "" || st.links[l.ID].VerifyExpiresAt != nil {
-		t.Fatal("hash/expiry not cleared in store")
+	if st.links[l.ID].Status != StatusActive || st.links[l.ID].VerifyCodeHash != "" {
+		t.Fatalf("stored = %+v", st.links[l.ID])
 	}
-	if _, err := s.Verify(context.Background(), phone, "000000"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("active link must not verify again: %v", err)
+	if _, err := s.Activate(context.Background(), phone); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second activate: %v", err)
 	}
-	if _, err := s.Verify(context.Background(), "081299999999", "123456"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("unknown: %v", err)
+	if _, err := s.Activate(context.Background(), "081299999999"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown phone: %v", err)
 	}
 }
 
-func wrong(code string) string {
-	if code == "000000" {
-		return "000001"
-	}
-	return "000000"
-}
-
-func TestVerify_WrongCodeIncrementsAttempts(t *testing.T) {
-	s, st, ml, _ := newSvc()
+func TestActivate_ExpiredRejectedUntilRenewed(t *testing.T) {
+	s, st, now := newSvc()
 	l := register(t, s)
-	if _, err := s.Verify(context.Background(), phone, wrong(lastCode(t, ml))); !errors.Is(err, ErrCodeInvalid) {
-		t.Fatalf("err = %v", err)
+	*now = now.Add(24 * time.Hour)
+	if _, err := s.Activate(context.Background(), phone); !errors.Is(err, ErrPendingExpired) {
+		t.Fatalf("expired: %v", err)
 	}
-	if st.links[l.ID].VerifyAttempts != 1 {
-		t.Fatalf("attempts = %d", st.links[l.ID].VerifyAttempts)
+	if st.links[l.ID].Status != StatusPending {
+		t.Fatal("expired activation changed the link")
 	}
-}
-
-func TestVerify_FifthWrongLocks(t *testing.T) {
-	s, _, ml, _ := newSvc()
-	register(t, s)
-	code := lastCode(t, ml)
-	for i := 0; i < 4; i++ {
-		if _, err := s.Verify(context.Background(), phone, wrong(code)); !errors.Is(err, ErrCodeInvalid) {
-			t.Fatalf("attempt %d: %v", i, err)
-		}
-	}
-	if _, err := s.Verify(context.Background(), phone, wrong(code)); !errors.Is(err, ErrCodeLocked) {
-		t.Fatalf("fifth: %v", err)
-	}
-	if _, err := s.Verify(context.Background(), phone, code); !errors.Is(err, ErrCodeLocked) {
-		t.Fatalf("correct after lock: %v", err)
-	}
-}
-
-func TestVerify_ConcurrentGuessesAreBounded(t *testing.T) {
-	s, _, ml, _ := newSvc()
-	register(t, s)
-	code := lastCode(t, ml)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	invalid := 0
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, err := s.Verify(context.Background(), phone, wrong(code)); errors.Is(err, ErrCodeInvalid) {
-				mu.Lock()
-				invalid++
-				mu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
-	if invalid != 4 {
-		t.Fatalf("invalid answers = %d, want exactly 4 before lock", invalid)
-	}
-}
-
-func TestVerify_ExpiredRejected(t *testing.T) {
-	s, _, ml, now := newSvc()
-	register(t, s)
-	code := lastCode(t, ml)
-	*now = now.Add(24*time.Hour + time.Second)
-	if _, err := s.Verify(context.Background(), phone, code); !errors.Is(err, ErrCodeExpired) {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestVerify_ResendResetsAttemptsAndInvalidatesOldCode(t *testing.T) {
-	s, st, ml, _ := newSvc()
-	l := register(t, s)
-	old := lastCode(t, ml)
-	for i := 0; i < 5; i++ {
-		s.Verify(context.Background(), phone, wrong(old))
-	}
-	if err := s.ResendCode(context.Background(), l.ID); err != nil {
+	if err := s.Renew(context.Background(), l.ID); err != nil {
 		t.Fatal(err)
 	}
-	if st.links[l.ID].VerifyAttempts != 0 || len(ml.sent) != 2 {
-		t.Fatalf("attempts=%d sent=%d", st.links[l.ID].VerifyAttempts, len(ml.sent))
-	}
-	fresh := lastCode(t, ml)
-	if fresh != old {
-		if _, err := s.Verify(context.Background(), phone, old); !errors.Is(err, ErrCodeInvalid) {
-			t.Fatalf("old code: %v", err)
-		}
-	}
-	if _, err := s.Verify(context.Background(), phone, fresh); err != nil {
-		t.Fatalf("fresh: %v", err)
+	if _, err := s.Activate(context.Background(), phone); err != nil {
+		t.Fatalf("after renew: %v", err)
 	}
 }
 
+func TestActivate_RemovedMemberRejected(t *testing.T) {
+	s, st, _ := newSvc()
+	st.links["x"] = Link{ID: "x", PhoneE164: "+6281200000000", UserID: "u1", WorkspaceID: "ws2", Status: StatusPending, VerifyCodeHash: "h", VerifyExpiresAt: ptrTime(time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC))}
+	if _, err := s.Activate(context.Background(), phone); !errors.Is(err, ErrNotWorkspaceMember) {
+		t.Fatalf("err = %v", err)
+	}
+	if st.links["x"].Status != StatusPending {
+		t.Fatal("non-member activated")
+	}
+}
+
+func TestActivate_LosesRaceToRenew(t *testing.T) {
+	s, st, _ := newSvc()
+	exp := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	st.links["x"] = Link{ID: "x", PhoneE164: "+6281200000000", UserID: "u1", WorkspaceID: "ws1", Status: StatusPending, VerifyCodeHash: "old", VerifyExpiresAt: &exp}
+	racing := &racingStore{fakeLinkStore: st}
+	s.links = racing
+	if _, err := s.Activate(context.Background(), phone); !errors.Is(err, ErrLinkStateChanged) {
+		t.Fatalf("err = %v", err)
+	}
+	if st.links["x"].Status != StatusPending {
+		t.Fatal("stale activation won")
+	}
+}
+
+// racingStore renews the link between the read and the compare-and-set.
+type racingStore struct{ *fakeLinkStore }
+
+func (r *racingStore) Activate(ctx context.Context, id, h string) error {
+	if err := r.fakeLinkStore.ReplaceCode(ctx, id, "new", time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)); err != nil {
+		return err
+	}
+	return r.fakeLinkStore.Activate(ctx, id, h)
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
+
 func TestDeactivateAndFindOpenByPhone(t *testing.T) {
-	s, _, _, _ := newSvc()
+	s, _, _ := newSvc()
 	l := register(t, s)
 	if got, err := s.FindOpenByPhone(context.Background(), "6281200000000"); err != nil || got.ID != l.ID {
 		t.Fatalf("find: %+v %v", got, err)
@@ -396,47 +290,18 @@ func TestDeactivateAndFindOpenByPhone(t *testing.T) {
 	if _, err := s.FindOpenByPhone(context.Background(), phone); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
-	if err := s.ResendCode(context.Background(), l.ID); err == nil {
-		t.Fatal("resend on deactivated must fail")
+	if err := s.Renew(context.Background(), l.ID); !errors.Is(err, ErrLinkNotPending) {
+		t.Fatalf("renew on deactivated: %v", err)
 	}
 }
 
-func TestGenerateCodeIsSixDigits(t *testing.T) {
-	re := regexp.MustCompile(`^\d{6}$`)
-	for i := 0; i < 200; i++ {
-		c, err := generateCode()
-		if err != nil || !re.MatchString(c) {
-			t.Fatalf("code %q err %v", c, err)
-		}
-	}
-}
-
-func TestRegisterAndResend_FailClosedWithoutMailer(t *testing.T) {
-	st := newFakeLinkStore()
-	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	s := NewLinkService(st, fakeUsers{}, fakeMembers{}, fakeAccounts{}, nil, func() time.Time { return now })
-	if _, err := s.Register(context.Background(), phone, "budi@example.com", "ws1", "acc1"); !errors.Is(err, ErrMailNotConfigured) {
-		t.Fatalf("register: %v", err)
-	}
-	if len(st.links) != 0 {
-		t.Fatal("link created without mail")
-	}
-	st.links["x"] = Link{ID: "x", Status: StatusPending, UserID: "u1", VerifyCodeHash: "h"}
-	if err := s.ResendCode(context.Background(), "x"); !errors.Is(err, ErrMailNotConfigured) {
-		t.Fatalf("resend: %v", err)
-	}
-	if st.links["x"].VerifyCodeHash != "h" {
-		t.Fatal("resend changed link without mail")
-	}
-}
-
-func TestResendAfterActivationFails(t *testing.T) {
-	s, st, ml, _ := newSvc()
+func TestRenewAfterActivationFails(t *testing.T) {
+	s, st, _ := newSvc()
 	l := register(t, s)
-	if _, err := s.Verify(context.Background(), phone, lastCode(t, ml)); err != nil {
+	if _, err := s.Activate(context.Background(), phone); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ResendCode(context.Background(), l.ID); !errors.Is(err, ErrLinkNotPending) {
+	if err := s.Renew(context.Background(), l.ID); !errors.Is(err, ErrLinkNotPending) {
 		t.Fatalf("err = %v", err)
 	}
 	if st.links[l.ID].Status != StatusActive {

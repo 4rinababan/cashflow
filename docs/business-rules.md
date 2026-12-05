@@ -66,8 +66,8 @@ file should be corrected.
 Decision record: `docs/adr/0003-whatsapp-channel.md`.
 
 - A WhatsApp number is linked by an admin to one user, one workspace and one
-  default account; the user verifies it with an emailed code
-  (`DAFTAR <code>`). A message is only ever recorded in the linked workspace.
+  default account; the user activates it by sending `DAFTAR` from that
+  number within 24 h. A message is only ever recorded in the linked workspace.
 - Posting policy: a **clear text message** (amount, direction and date
   resolved, confidence at least 0.8) is posted immediately; the reply says
   what was recorded and that "batal" undoes it (only the transaction just

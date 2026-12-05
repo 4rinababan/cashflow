@@ -35,7 +35,7 @@ di: **ari.decentindonesia@gmail.com**
 | Nama tampilan | Ditampilkan di aplikasi (termasuk ke anggota workspace lain yang sama dengan Anda) | Wajib |
 | Data akun/kategori/transaksi yang Anda catat | Inti fungsi aplikasi: menghitung saldo dan laporan workspace Anda | Wajib (untuk memakai fitur pencatatan) |
 | Foto struk (jika Anda memakai fitur pindai struk AI atau mengirimnya lewat WhatsApp) | Diproses untuk membaca merchant/tanggal/total secara otomatis, dan disimpan secara privat (lihat §3 dan §7) | Opsional — Anda bisa selalu mencatat transaksi secara manual |
-| Nomor WhatsApp dan isi pesan WhatsApp (hanya jika nomor Anda didaftarkan untuk fitur catat lewat WhatsApp) | Mengenali pengirim, membaca pesan/foto struk Anda, dan membalas | Opsional — fitur ini hanya aktif setelah nomor Anda didaftarkan dan diverifikasi lewat email akun Anda |
+| Nomor WhatsApp dan isi pesan WhatsApp (hanya jika nomor Anda didaftarkan untuk fitur catat lewat WhatsApp) | Mengenali pengirim, membaca pesan/foto struk Anda, dan membalas | Opsional — fitur ini hanya aktif setelah nomor Anda didaftarkan admin dan Anda mengirim DAFTAR dari nomor itu |
 | Email penerima undangan workspace (jika Anda mengundang seseorang) | Mengirim tautan undangan bergabung ke workspace Anda | Opsional — hanya jika Anda memilih memakai fitur berbagi workspace |
 
 Kami **tidak** mengumpulkan lokasi GPS, kontak, kamera/mikrofon di luar saat
@@ -154,7 +154,7 @@ perangkat Anda.
 - Pesan WhatsApp: riwayat percakapan yang dipakai untuk memahami balasan
   lanjutan disimpan sekitar 30 menit; isi teks pesan masuk dihapus segera
   setelah selesai diproses; catatan metadata pesan (tanpa isi) dihapus
-  setelah 30 hari. Kode verifikasi nomor berlaku 24 jam.
+  setelah 30 hari. Pendaftaran nomor yang belum diaktifkan dengan DAFTAR berlaku 24 jam.
 - Catatan teknis pemakaian fitur AI (§3) disimpan untuk keperluan pencegahan
   penyalahgunaan dan dihapus [ISI: kebijakan retensi log, mis.
   "setelah 90 hari" — belum ditentukan].

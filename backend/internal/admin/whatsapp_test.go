@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,7 +22,7 @@ const (
 	lnID  = "33333333-3333-3333-3333-333333333333"
 )
 
-type fakeLinks struct{ registered, resent, deactivated int }
+type fakeLinks struct{ registered, renewed, deactivated int }
 
 func (f *fakeLinks) List(context.Context) ([]whatsapp.Link, error) {
 	return []whatsapp.Link{{ID: lnID, PhoneE164: "+6281200000000", UserID: "u1", Status: whatsapp.StatusPending, VerifyCodeHash: "HASHSECRET", CreatedAt: time.Now()}}, nil
@@ -30,7 +31,7 @@ func (f *fakeLinks) Register(context.Context, string, string, string, string) (w
 	f.registered++
 	return whatsapp.Link{}, nil
 }
-func (f *fakeLinks) ResendCode(context.Context, string) error { f.resent++; return nil }
+func (f *fakeLinks) Renew(context.Context, string) error      { f.renewed++; return nil }
 func (f *fakeLinks) Deactivate(context.Context, string) error { f.deactivated++; return nil }
 
 type fakeDir struct{}
@@ -58,7 +59,7 @@ func newMux() (*http.ServeMux, *fakeLinks) {
 	mux := http.NewServeMux()
 	mux.Handle("GET /admin/whatsapp", h.Page())
 	mux.Handle("POST /admin/whatsapp/links", h.CreateLink())
-	mux.Handle("POST /admin/whatsapp/links/{id}/resend", h.Resend())
+	mux.Handle("POST /admin/whatsapp/links/{id}/renew", h.Renew())
 	mux.Handle("POST /admin/whatsapp/links/{id}/deactivate", h.Deactivate())
 	return mux, fl
 }
@@ -93,7 +94,7 @@ func TestAdminWhatsApp_RequiresCSRFToken(t *testing.T) {
 	create := url.Values{"phone": {"0812"}, "email": {"budi@example.com"}, "account": {wsID + "|" + accID}}
 	paths := map[string]url.Values{
 		"/admin/whatsapp/links":                         create,
-		"/admin/whatsapp/links/" + lnID + "/resend":     {},
+		"/admin/whatsapp/links/" + lnID + "/renew":      {},
 		"/admin/whatsapp/links/" + lnID + "/deactivate": {},
 	}
 	for path, form := range paths {
@@ -111,7 +112,7 @@ func TestAdminWhatsApp_RequiresCSRFToken(t *testing.T) {
 			t.Errorf("%s mismatch = %d", path, rec.Code)
 		}
 	}
-	if fl.registered+fl.resent+fl.deactivated != 0 {
+	if fl.registered+fl.renewed+fl.deactivated != 0 {
 		t.Fatal("action ran without CSRF")
 	}
 	for path, form := range paths {
@@ -124,7 +125,7 @@ func TestAdminWhatsApp_RequiresCSRFToken(t *testing.T) {
 			t.Errorf("%s valid = %d %q", path, rec.Code, rec.Header().Get("Location"))
 		}
 	}
-	if fl.registered != 1 || fl.resent != 1 || fl.deactivated != 1 {
+	if fl.registered != 1 || fl.renewed != 1 || fl.deactivated != 1 {
 		t.Fatalf("calls = %+v", fl)
 	}
 }
@@ -144,16 +145,14 @@ func TestAdminWhatsApp_CookieAttributes(t *testing.T) {
 	}
 }
 
-func TestAdminWhatsApp_ResponseNeverContainsCode(t *testing.T) {
+func TestAdminWhatsApp_ResponseNeverContainsTokenHash(t *testing.T) {
 	mux, _ := newMux()
 	rec, _ := getPage(t, mux, "?email=budi@example.com&flash=created")
 	body := rec.Body.String()
-	for _, bad := range []string{"HASHSECRET", "DAFTAR"} {
-		if strings.Contains(body, bad) {
-			t.Errorf("page contains %q", bad)
-		}
+	if strings.Contains(body, "HASHSECRET") {
+		t.Error("page contains the token hash")
 	}
-	for _, want := range []string{"6281200000000", "Pribadi / Kas", "Belum ada pemakaian", "Link dibuat"} {
+	for _, want := range []string{"6281200000000", "Pribadi / Kas", "Belum ada pemakaian", "Nomor didaftarkan", "DAFTAR"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page missing %q", want)
 		}
@@ -203,15 +202,15 @@ func TestSummariseUsage(t *testing.T) {
 	}
 }
 
-func TestAdminWhatsApp_MailNotConfiguredIs503(t *testing.T) {
-	fl := &errLinks{err: whatsapp.ErrMailNotConfigured}
+func TestAdminWhatsApp_UnexpectedErrorIs500(t *testing.T) {
+	fl := &errLinks{err: errors.New("db down")}
 	h := NewWhatsAppHandler(WhatsAppDeps{Links: fl, Users: fakeDir{}, Workspaces: fakeDir{}, Accounts: fakeDir{}, Usage: fakeUsage{}})
 	mux := http.NewServeMux()
 	mux.Handle("GET /admin/whatsapp", h.Page())
 	mux.Handle("POST /admin/whatsapp/links", h.CreateLink())
 	_, cookie := getPage(t, mux, "")
 	rec := post(mux, "/admin/whatsapp/links", url.Values{csrfField: {cookie.Value}, "phone": {"0812"}, "email": {"budi@example.com"}, "account": {wsID + "|" + accID}}, cookie)
-	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "belum dikonfigurasi") || strings.Contains(rec.Body.String(), "DAFTAR") {
+	if rec.Code != 500 || !strings.Contains(rec.Body.String(), "Terjadi kesalahan server") || strings.Contains(rec.Body.String(), "db down") {
 		t.Fatalf("code %d body %q", rec.Code, rec.Body.String())
 	}
 }

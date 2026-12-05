@@ -186,9 +186,9 @@ smoke test at the end.
    Workers AI / R2 keys by replacing the value and restarting.
 6. **Register a number.** Open `/admin/whatsapp` (Basic Auth), enter the
    number (placeholder format `+6281200000000`), pick the user, workspace and
-   default account; the user gets an emailed 6-digit code (valid 24 h) and
-   sends `DAFTAR <code>` from that WhatsApp number. SMTP must be configured
-   or link creation fails closed.
+   default account; the user then sends `DAFTAR` from that WhatsApp number
+   within 24 h ("Perpanjang 24 jam" on the page extends the window). No
+   SMTP needed.
 7. **Photo sweep.** Nothing to schedule: the API runs it in-process every
    10 minutes (deletes tombstoned R2 objects and unconfirmed photos older
    than 24 h). Look for `receipt photo sweep failed` in the API logs.

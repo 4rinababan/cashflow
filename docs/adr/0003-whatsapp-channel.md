@@ -115,10 +115,19 @@ DAFTAR command do not count. An unregistered number gets one reply per 24 h.
 Self-service linking from the app is a non-goal for v1. An admin registers
 `phone -> user -> workspace -> default account` at `/admin/whatsapp`
 (`internal/admin/whatsapp.go`, same Basic Auth as the rest of `/admin`). The
-backend emails a 6-digit verification code to the **user's account email**
-(valid 24 h, 5 wrong attempts lock it); the user sends `DAFTAR <code>` from that
-WhatsApp number to activate the link (an admin can re-send a fresh code). Without the email step an admin typo
-could point someone's number at a stranger's ledger.
+link starts **pending**; the user activates it by sending `DAFTAR` from that
+WhatsApp number within 24 h (an admin can extend the window). The sender of a
+signed KirimDev webhook is the proof of the number; workspace membership is
+re-checked at activation and on every later message.
+
+Amended 2026-12-05: the first version emailed a 6-digit code
+(`DAFTAR <code>`) to the user's account email, so an admin typo could not
+point a stranger's number at someone's ledger. It was dropped to remove the
+SMTP dependency from registration. Residual risk accepted: after a typo, the
+stranger would also have to send `DAFTAR` to the bot within 24 h, and the
+admin sees the link go active on `/admin/whatsapp`. A bot-initiated
+activation message was rejected because WhatsApp only allows a template
+approved by Meta outside the 24 h customer-service window.
 
 ### Receipt photos: R2, retention numbers
 
@@ -151,7 +160,7 @@ stored photo.
 | Conversation session (history and pending draft) | 30 minutes of inactivity |
 | Inbound message `body` | cleared as soon as the message is done or failed |
 | Inbound message metadata (ids, status, no text) | purged after 30 days |
-| Verification code | 24 h, 5 wrong attempts |
+| Pending registration (DAFTAR window) | 24 h, renewable by admin |
 | AI usage audit rows | ids, channel, kind, provider, status only; no content |
 
 Logs never contain message text, chat history, receipt content, codes or

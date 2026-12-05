@@ -4,17 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"html"
-	"log/slog"
-	"math/big"
 	"time"
 
 	"cashflow-backend/internal/ledger"
-	"cashflow-backend/internal/mail"
 	"cashflow-backend/internal/users"
 	"cashflow-backend/internal/workspaces"
 )
@@ -27,28 +21,26 @@ const (
 	StatusDeactivated LinkStatus = "deactivated"
 )
 
-const (
-	codeTTL         = 24 * time.Hour
-	maxCodeAttempts = 5
-)
+// pendingTTL is how long a registered number may wait for its DAFTAR.
+const pendingTTL = 24 * time.Hour
 
 var (
 	ErrNotFound           = errors.New("whatsapp link not found")
 	ErrPhoneTaken         = errors.New("phone number already linked")
-	ErrCodeInvalid        = errors.New("verification code invalid")
-	ErrCodeExpired        = errors.New("verification code expired")
-	ErrCodeLocked         = errors.New("verification locked after too many attempts")
+	ErrPendingExpired     = errors.New("pending registration expired")
 	ErrUserNotFound       = errors.New("user not found")
 	ErrNotWorkspaceMember = errors.New("user is not a member of the workspace")
 	ErrInvalidAccount     = errors.New("account not usable in this workspace")
 	ErrLinkNotPending     = errors.New("link is not pending")
 	ErrLinkStateChanged   = errors.New("link state changed concurrently")
-	ErrMailNotConfigured  = errors.New("mail is not configured")
 )
 
 // Link ties one WhatsApp number to a user, workspace and default account.
-// VerifyCodeHash is stored for pending links only and never leaves the
-// service: every Link the service returns has it cleared.
+// A pending link becomes active when its own number sends DAFTAR before
+// VerifyExpiresAt. VerifyCodeHash holds a random per-registration token hash
+// that no one ever receives: it is only the compare-and-set guard for
+// Activate/ReplaceCode, so a renew or deactivate racing a DAFTAR wins
+// cleanly. It never leaves the service (every returned Link has it cleared).
 type Link struct {
 	ID, PhoneE164, UserID, WorkspaceID, DefaultAccountID string
 	Status                                               LinkStatus
@@ -69,15 +61,12 @@ type LinkStore interface {
 	// Activate is a compare-and-set: pending + stored hash == expectedHash becomes
 	// active with hash and expiry cleared. No match returns ErrLinkStateChanged.
 	Activate(ctx context.Context, id, expectedHash string) error
-	// ReplaceCode sets a new hash/expiry and resets attempts, only while the
-	// link is pending (else ErrLinkStateChanged).
+	// ReplaceCode sets a new token hash/expiry, only while the link is
+	// pending (else ErrLinkStateChanged).
 	ReplaceCode(ctx context.Context, id, hash string, expires time.Time) error
 	// Deactivate moves a pending or active link to deactivated (else
 	// ErrLinkStateChanged).
 	Deactivate(ctx context.Context, id string) error
-	// RecordAttempt atomically increments verify_attempts of a pending link and
-	// returns the row as it is after the increment (ErrNotFound otherwise).
-	RecordAttempt(ctx context.Context, id string) (Link, error)
 }
 
 type UserLookup interface {
@@ -98,27 +87,17 @@ type LinkService struct {
 	users    UserLookup
 	members  MembershipChecker
 	accounts AccountLookup
-	mailer   mail.Mailer
 	now      func() time.Time
 }
 
-// NewLinkService takes a nil mailer when SMTP is not configured: Register and
-// ResendCode then fail with ErrMailNotConfigured before touching any link
-// (never a logging mailer: it would leak codes).
-func NewLinkService(links LinkStore, users UserLookup, members MembershipChecker, accounts AccountLookup, mailer mail.Mailer, now func() time.Time) *LinkService {
-	return &LinkService{links: links, users: users, members: members, accounts: accounts, mailer: mailer, now: now}
+func NewLinkService(links LinkStore, users UserLookup, members MembershipChecker, accounts AccountLookup, now func() time.Time) *LinkService {
+	return &LinkService{links: links, users: users, members: members, accounts: accounts, now: now}
 }
 
-// Register creates a pending link and emails the code to the user's account
-// address. Order: validate, create the row, send the email. If the send
-// fails the row is deactivated again so no pending link waits on a code
-// nobody received, the phone is free to register again, and the send error
-// is returned. (If even that deactivation fails the link stays pending and
-// the admin can use ResendCode.) The plaintext code exists only in the email.
+// Register creates a pending link that the number itself activates by
+// sending DAFTAR within pendingTTL. Proof of the number is the sender of a
+// signed KirimDev webhook; the admin vouches that it belongs to the user.
 func (s *LinkService) Register(ctx context.Context, rawPhone, userEmail, workspaceID, defaultAccountID string) (Link, error) {
-	if s.mailer == nil {
-		return Link{}, ErrMailNotConfigured
-	}
 	phone, err := NormalizePhone(rawPhone)
 	if err != nil {
 		return Link{}, err
@@ -150,7 +129,7 @@ func (s *LinkService) Register(ctx context.Context, rawPhone, userEmail, workspa
 		return Link{}, ErrInvalidAccount
 	}
 
-	code, hash, expires, err := s.newCode()
+	hash, expires, err := s.newToken()
 	if err != nil {
 		return Link{}, err
 	}
@@ -161,23 +140,11 @@ func (s *LinkService) Register(ctx context.Context, rawPhone, userEmail, workspa
 	if err != nil {
 		return Link{}, err
 	}
-	if err := s.sendCode(ctx, u, phone, code); err != nil {
-		if uerr := s.links.Deactivate(ctx, created.ID); uerr != nil {
-			slog.Error("whatsapp: roll back link after email failure failed", "link_id", created.ID, "error", uerr)
-		}
-		return Link{}, fmt.Errorf("send verification email: %w", err)
-	}
 	return redact(created), nil
 }
 
-// ResendCode issues a fresh code for a pending link: the old code stops
-// working and the attempt counter resets. The new hash is stored before the
-// email goes out; if the send fails the error is returned and the admin can
-// simply resend again.
-func (s *LinkService) ResendCode(ctx context.Context, linkID string) error {
-	if s.mailer == nil {
-		return ErrMailNotConfigured
-	}
+// Renew gives a pending link a fresh pendingTTL window to send DAFTAR.
+func (s *LinkService) Renew(ctx context.Context, linkID string) error {
 	l, err := s.links.Get(ctx, linkID)
 	if err != nil {
 		return err
@@ -185,11 +152,7 @@ func (s *LinkService) ResendCode(ctx context.Context, linkID string) error {
 	if l.Status != StatusPending {
 		return ErrLinkNotPending
 	}
-	u, err := s.users.GetByID(ctx, l.UserID)
-	if err != nil {
-		return err
-	}
-	code, hash, expires, err := s.newCode()
+	hash, expires, err := s.newToken()
 	if err != nil {
 		return err
 	}
@@ -198,7 +161,7 @@ func (s *LinkService) ResendCode(ctx context.Context, linkID string) error {
 	} else if err != nil {
 		return err
 	}
-	return s.sendCode(ctx, u, l.PhoneE164, code)
+	return nil
 }
 
 func (s *LinkService) Deactivate(ctx context.Context, linkID string) error {
@@ -250,79 +213,47 @@ func (s *LinkService) FindOpenByPhone(ctx context.Context, phone string) (Link, 
 	return redact(l), nil
 }
 
-// Verify checks a "DAFTAR <code>" attempt from phone. Only a pending link
-// verifies (anything else is ErrNotFound). The attempt is counted atomically
-// before the code is compared, so concurrent guesses cannot exceed the limit
-// of 5: the fifth wrong code and every later try (even the right code)
-// return ErrCodeLocked until ResendCode.
-func (s *LinkService) Verify(ctx context.Context, phone, code string) (Link, error) {
+// Activate handles DAFTAR from phone. Only a pending, unexpired link whose
+// user is still a member of its workspace activates; otherwise ErrNotFound
+// (no pending link), ErrPendingExpired, or ErrNotWorkspaceMember. A renew or
+// deactivation racing this call wins (ErrLinkStateChanged).
+func (s *LinkService) Activate(ctx context.Context, phone string) (Link, error) {
 	p, err := NormalizePhone(phone)
 	if err != nil {
 		return Link{}, ErrNotFound
 	}
-	open, err := s.links.FindOpenByPhone(ctx, p)
+	l, err := s.links.FindOpenByPhone(ctx, p)
 	if err != nil {
 		return Link{}, err
 	}
-	if open.Status != StatusPending {
+	if l.Status != StatusPending {
 		return Link{}, ErrNotFound
 	}
-	l, err := s.links.RecordAttempt(ctx, open.ID)
-	if err != nil {
+	if l.VerifyExpiresAt == nil || !s.now().Before(*l.VerifyExpiresAt) {
+		return Link{}, ErrPendingExpired
+	}
+	if err := s.CheckMembership(ctx, l); err != nil {
 		return Link{}, err
 	}
-	if l.VerifyAttempts > maxCodeAttempts {
-		return Link{}, ErrCodeLocked
-	}
-	if l.VerifyExpiresAt == nil || !s.now().Before(*l.VerifyExpiresAt) {
-		return Link{}, ErrCodeExpired
-	}
-	if subtle.ConstantTimeCompare([]byte(hashCode(code)), []byte(l.VerifyCodeHash)) != 1 {
-		if l.VerifyAttempts >= maxCodeAttempts {
-			return Link{}, ErrCodeLocked
-		}
-		return Link{}, ErrCodeInvalid
-	}
-	if err := s.links.Activate(ctx, l.ID, l.VerifyCodeHash); errors.Is(err, ErrLinkStateChanged) {
-		// A resend or deactivation won the race: this code is no longer valid.
-		return Link{}, ErrCodeInvalid
-	} else if err != nil {
+	if err := s.links.Activate(ctx, l.ID, l.VerifyCodeHash); err != nil {
 		return Link{}, err
 	}
 	l.Status = StatusActive
 	return redact(l), nil
 }
 
-func (s *LinkService) newCode() (code, hash string, expires time.Time, err error) {
-	code, err = generateCode()
-	if err != nil {
-		return "", "", time.Time{}, err
+// newToken returns the hash of a fresh random token and the pending expiry.
+func (s *LinkService) newToken() (hash string, expires time.Time, err error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", time.Time{}, err
 	}
-	return code, hashCode(code), s.now().Add(codeTTL), nil
-}
-
-func (s *LinkService) sendCode(ctx context.Context, u users.User, phone, code string) error {
-	text := fmt.Sprintf("Halo %s, nomor %s akan dihubungkan ke akun Cashflow Anda. Kirim pesan berikut dari WhatsApp nomor tersebut ke nomor Cashflow: DAFTAR %s. Kode berlaku 24 jam. Abaikan email ini jika Anda tidak memintanya.", u.DisplayName, phone, code)
-	return s.mailer.Send(ctx, mail.Message{
-		To:       u.Email,
-		Subject:  "Kode verifikasi WhatsApp Cashflow",
-		TextBody: text,
-		HTMLBody: "<p>" + html.EscapeString(text) + "</p>",
-	})
+	return hashCode(hex.EncodeToString(b)), s.now().Add(pendingTTL), nil
 }
 
 func redact(l Link) Link {
 	l.VerifyCodeHash, l.VerifyExpiresAt = "", nil
 	return l
-}
-
-// generateCode returns a uniform 6-digit code (000000-999999).
-func generateCode() (string, error) {
-	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
 func hashCode(code string) string {

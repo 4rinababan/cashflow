@@ -62,18 +62,11 @@ func TestPostgresLinkStore_Integration(t *testing.T) {
 	if err != nil || got.ID != first.ID {
 		t.Fatalf("find: %+v %v", got, err)
 	}
-	after, err := s.RecordAttempt(ctx, first.ID)
-	if err != nil || after.VerifyAttempts != 1 {
-		t.Fatalf("attempt: %+v %v", after, err)
-	}
 
 	must(s.Activate(ctx, first.ID, "abc"))
 	got, err = s.Get(ctx, first.ID)
 	if err != nil || got.Status != StatusActive || got.VerifyCodeHash != "" || got.VerifyExpiresAt != nil {
 		t.Fatalf("after activate: %+v %v", got, err)
-	}
-	if _, err := s.RecordAttempt(ctx, first.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("attempt on active: %v", err)
 	}
 
 	must(s.Deactivate(ctx, first.ID))
