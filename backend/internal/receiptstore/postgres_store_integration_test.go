@@ -41,7 +41,7 @@ func TestPostgresStore_Integration(t *testing.T) {
 		c := context.Background()
 		pool.Exec(c, `DELETE FROM workspaces WHERE id = ANY($1)`, []string{ws1, ws2})
 		pool.Exec(c, `DELETE FROM users WHERE id = $1`, userID)
-		pool.Exec(c, `DELETE FROM receipt_object_tombstones WHERE object_key = ANY($1)`, []string{"receipts/rs-it/one", "receipts/rs-it/two"})
+		pool.Exec(c, `DELETE FROM receipt_object_tombstones WHERE object_key = ANY($1)`, []string{"receipts/rs-it/one", "receipts/rs-it/two", "receipts/rs-it/three"})
 	})
 	must(pool.QueryRow(ctx, `INSERT INTO accounts (name, currency, workspace_id, created_by_user_id) VALUES ('a','IDR',$1,$2) RETURNING id`, ws1, userID).Scan(&acc))
 	must(pool.QueryRow(ctx, `INSERT INTO categories (name, kind, workspace_id, created_by_user_id) VALUES ('c','expense',$1,$2) RETURNING id`, ws1, userID).Scan(&cat))
@@ -78,6 +78,17 @@ func TestPostgresStore_Integration(t *testing.T) {
 	if err := s.Attach(ctx, ws1, p2.ID, tx1); !errors.Is(err, ErrAlreadyAttached) {
 		t.Fatalf("tx already has photo: %v", err)
 	}
+	// a soft-deleted transaction cannot take a photo
+	var txDeleted string
+	must(pool.QueryRow(ctx, `INSERT INTO transactions (workspace_id, created_by_user_id, account_id, category_id, direction, amount_minor, currency, occurred_at, deleted_at) VALUES ($1,$2,$3,$4,'expense',1000,'IDR',current_date,now()) RETURNING id`, ws1, userID, acc, cat).Scan(&txDeleted))
+	p3 := mk("three")
+	if err := s.Attach(ctx, ws1, p3.ID, txDeleted); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Attach soft-deleted tx: %v", err)
+	}
+	if got, err := s.Get(ctx, ws1, p3.ID); err != nil || got.TransactionID != nil {
+		t.Fatalf("photo after refused attach = %+v, %v", got, err)
+	}
+
 	got, err := s.GetByTransaction(ctx, ws1, tx1)
 	must(err)
 	if got.ID != p1.ID || got.TransactionID == nil || *got.TransactionID != tx1 {

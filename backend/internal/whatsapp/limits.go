@@ -69,6 +69,13 @@ func (p *providerProbe) result() (provider string, aiFailed bool) {
 	return p.provider, false
 }
 
+// called reports whether any AI call was made for the message.
+func (p *providerProbe) called() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.attempted
+}
+
 // ProviderRecorder wraps an ai.Chat and reports each call's outcome to the
 // probe in the request context (if any), so the worker can record which
 // provider served a message. Without a probe it is a plain pass-through.

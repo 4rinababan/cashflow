@@ -87,6 +87,49 @@ func TestSave_RejectsInvalidImageBeforeUpload(t *testing.T) {
 	}
 }
 
+// cancelOnCreate fails Create after cancelling the request context, as when
+// the client goes away while the row is being written.
+type cancelOnCreate struct {
+	*memStore
+	cancel context.CancelFunc
+}
+
+func (c cancelOnCreate) Create(context.Context, Photo) (Photo, error) {
+	c.cancel()
+	return Photo{}, errors.New("db down")
+}
+
+// ctxObjects records the context state seen by Delete.
+type ctxObjects struct {
+	*fakeObjects
+	deleteCtxErr      error
+	deleteHasDeadline bool
+}
+
+func (o *ctxObjects) Delete(ctx context.Context, key string) error {
+	o.deleteCtxErr = ctx.Err()
+	_, o.deleteHasDeadline = ctx.Deadline()
+	return o.fakeObjects.Delete(ctx, key)
+}
+
+func TestSave_CleanupDeleteSurvivesCancelledRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	obj := &ctxObjects{fakeObjects: newFakeObjects()}
+	clock := func() time.Time { return time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC) }
+	svc := NewService(obj, cancelOnCreate{memStore: newMemStore(clock), cancel: cancel}, clock)
+
+	if _, err := svc.Save(ctx, "ws1", "u1", "app", testJPEG); err == nil {
+		t.Fatal("Save succeeded, want record error")
+	}
+	if len(obj.deleted) != 1 {
+		t.Fatalf("cleanup deleted %v, want the uploaded object", obj.deleted)
+	}
+	if obj.deleteCtxErr != nil || !obj.deleteHasDeadline {
+		t.Fatalf("cleanup ctx err = %v, deadline = %v; want live ctx with its own timeout", obj.deleteCtxErr, obj.deleteHasDeadline)
+	}
+}
+
 func TestAttach_OtherWorkspaceIsNotFound(t *testing.T) {
 	f := newFixture()
 	p, _ := f.svc.Save(context.Background(), "ws1", "u1", "app", testJPEG)

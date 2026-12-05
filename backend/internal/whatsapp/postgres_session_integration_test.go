@@ -94,4 +94,22 @@ func TestPostgresSessionStore_Integration(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("rows = %d", n)
 	}
+
+	// PurgeExpired deletes an expired session and keeps the live one above.
+	var oldLinkID string
+	must(pool.QueryRow(ctx, `INSERT INTO whatsapp_links (phone_e164, user_id, workspace_id, default_account_id, status) VALUES ('+6281200000098', $1, $2, $3, 'deactivated') RETURNING id`, userID, wsID, accID).Scan(&oldLinkID))
+	must(s.Save(ctx, Session{LinkID: oldLinkID, ExpiresAt: time.Now().Add(-time.Minute)}))
+	purged, err := s.PurgeExpired(ctx)
+	must(err)
+	if purged < 1 {
+		t.Fatalf("purged = %d, want >= 1", purged)
+	}
+	must(pool.QueryRow(ctx, `SELECT count(*) FROM whatsapp_sessions WHERE link_id = $1`, oldLinkID).Scan(&n))
+	if n != 0 {
+		t.Fatalf("expired session kept")
+	}
+	must(pool.QueryRow(ctx, `SELECT count(*) FROM whatsapp_sessions WHERE link_id = $1`, linkID).Scan(&n))
+	if n != 1 {
+		t.Fatalf("live session purged")
+	}
 }

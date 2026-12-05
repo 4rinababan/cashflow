@@ -226,6 +226,17 @@ func (s *LinkService) List(ctx context.Context) ([]Link, error) {
 	return ls, err
 }
 
+// CheckMembership reports whether the link's user is still a member of the
+// link's workspace: nil when so, ErrNotWorkspaceMember when not, any other
+// error as returned by the membership check.
+func (s *LinkService) CheckMembership(ctx context.Context, l Link) error {
+	_, err := s.members.RequireMembership(ctx, l.WorkspaceID, l.UserID)
+	if errors.Is(err, workspaces.ErrNotFound) {
+		return ErrNotWorkspaceMember
+	}
+	return err
+}
+
 // FindOpenByPhone normalizes phone and returns its pending or active link.
 func (s *LinkService) FindOpenByPhone(ctx context.Context, phone string) (Link, error) {
 	p, err := NormalizePhone(phone)

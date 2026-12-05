@@ -92,6 +92,7 @@ type Worker struct {
 	engine     *Engine
 	sender     Sender
 	usage      UsageStore
+	sessions   SessionPurger
 	textLimit  int
 	photoLimit int
 	now        func() time.Time
@@ -103,19 +104,19 @@ type Worker struct {
 	sendTimeout time.Duration
 }
 
-func NewWorker(inbound InboundStore, links *LinkService, users UserLookup, engine *Engine, sender Sender, usage UsageStore, textLimit, photoLimit int, now func() time.Time) *Worker {
+func NewWorker(inbound InboundStore, links *LinkService, users UserLookup, engine *Engine, sender Sender, usage UsageStore, sessions SessionPurger, textLimit, photoLimit int, now func() time.Time) *Worker {
 	if now == nil {
 		now = time.Now
 	}
 	return &Worker{
-		inbound: inbound, links: links, users: users, engine: engine, sender: sender, usage: usage,
+		inbound: inbound, links: links, users: users, engine: engine, sender: sender, usage: usage, sessions: sessions,
 		textLimit: textLimit, photoLimit: photoLimit, now: now, sleep: sleepCtx, idle: idleWait, sendTimeout: sendTimeout,
 	}
 }
 
 // Run processes messages one at a time until ctx is done. It requeues stale
-// claims every minute and purges finished rows older than 30 days every
-// hour (both also once at start).
+// claims every minute and, every hour, purges finished rows older than 30
+// days and expired sessions (both steps also once at start).
 func (w *Worker) Run(ctx context.Context) {
 	var lastRequeue, lastPurge time.Time
 	for ctx.Err() == nil {
@@ -132,6 +133,9 @@ func (w *Worker) Run(ctx context.Context) {
 			lastPurge = now
 			if _, err := w.inbound.PurgeBefore(ctx, now.Add(-purgeAfter)); err != nil {
 				slog.Error("whatsapp worker: purge failed", "error", err)
+			}
+			if _, err := w.sessions.PurgeExpired(ctx); err != nil {
+				slog.Error("whatsapp worker: expired session purge failed", "error", err)
 			}
 		}
 
@@ -261,10 +265,30 @@ func (w *Worker) decide(ctx context.Context, m InboundMessage) (outcome, error) 
 	case StatusPending:
 		return w.pending(ctx, m, phone, link)
 	case StatusActive:
+		// The ledger trusts the link's workspace, so membership is re-checked
+		// for every message before anything (engine, DAFTAR, shortcuts) runs.
+		err := w.links.CheckMembership(ctx, link)
+		if errors.Is(err, ErrNotWorkspaceMember) {
+			return w.removedMember(ctx, phone, link)
+		}
+		if err != nil {
+			return outcome{}, fmt.Errorf("check workspace membership: %w", err)
+		}
 		return w.active(ctx, m, link)
 	default:
 		return w.unregistered(ctx, phone)
 	}
+}
+
+// removedMember deactivates the link of a user who left the workspace and
+// answers as for an unregistered number. If the deactivation fails the
+// message is retried, so the link is never used meanwhile.
+func (w *Worker) removedMember(ctx context.Context, phone string, link Link) (outcome, error) {
+	if err := w.links.Deactivate(ctx, link.ID); err != nil {
+		return outcome{}, fmt.Errorf("deactivate link of removed member: %w", err)
+	}
+	slog.Info("whatsapp worker: link deactivated, user no longer a workspace member", "link_id", link.ID, "phone", maskPhone(phone))
+	return w.unregistered(ctx, phone)
 }
 
 func (w *Worker) unregistered(ctx context.Context, phone string) (outcome, error) {
@@ -369,7 +393,11 @@ func (w *Worker) active(ctx context.Context, m InboundMessage, link Link) (outco
 	if err != nil {
 		return w.engineFailed(ctx, m, link, name, err, kind, probe)
 	}
-	w.record(ctx, link.UserID, kind, probe, false)
+	// A message answered without any AI call (e.g. the empty-text tip) is
+	// not recorded, so it does not use up the daily limit.
+	if probe.called() {
+		w.record(ctx, link.UserID, kind, probe, false)
+	}
 	return outcome{reply: reply}, nil
 }
 

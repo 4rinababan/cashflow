@@ -93,3 +93,13 @@ func (s *PostgresSessionStore) Save(ctx context.Context, sess Session) error {
 		sess.LinkID, string(hb), pb, string(lb), lastAt, sess.ExpiresAt.UTC())
 	return err
 }
+
+// PurgeExpired deletes every session whose expiry has passed and returns how
+// many rows went.
+func (s *PostgresSessionStore) PurgeExpired(ctx context.Context) (int, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM whatsapp_sessions WHERE expires_at < now()`)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}

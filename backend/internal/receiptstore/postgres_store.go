@@ -60,12 +60,13 @@ func (s *PostgresStore) GetByTransaction(ctx context.Context, workspaceID, txID 
 	return p, nil
 }
 
-// Attach links an unattached photo to a transaction of the same workspace.
+// Attach links an unattached photo to a live (not soft-deleted) transaction
+// of the same workspace.
 func (s *PostgresStore) Attach(ctx context.Context, workspaceID, photoID, txID string) error {
 	const q = `
 		UPDATE receipt_photos SET transaction_id = $3
 		WHERE id = $2 AND workspace_id = $1 AND transaction_id IS NULL
-		  AND EXISTS (SELECT 1 FROM transactions WHERE id = $3 AND workspace_id = $1)`
+		  AND EXISTS (SELECT 1 FROM transactions WHERE id = $3 AND workspace_id = $1 AND deleted_at IS NULL)`
 	tag, err := s.pool.Exec(ctx, q, workspaceID, photoID, txID)
 	if err != nil {
 		var pgErr *pgconn.PgError

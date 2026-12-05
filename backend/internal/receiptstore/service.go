@@ -12,6 +12,8 @@ const (
 	presignTTL        = 5 * time.Minute
 	unattachedMaxAge  = 24 * time.Hour
 	tombstoneBatchMax = 200
+	// cleanupTimeout bounds the object delete after a failed row insert.
+	cleanupTimeout = 10 * time.Second
 )
 
 // ObjectStore is the blob backend (R2).
@@ -67,7 +69,10 @@ func (s *Service) Save(ctx context.Context, workspaceID, userID, source string, 
 	})
 	if err != nil {
 		// Row failed: remove the object so it is not orphaned (best effort).
-		_ = s.objects.Delete(ctx, key)
+		// Detached from the request so a cancelled request still cleans up.
+		delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		_ = s.objects.Delete(delCtx, key)
 		return Photo{}, fmt.Errorf("receiptstore: record photo: %w", err)
 	}
 	return p, nil

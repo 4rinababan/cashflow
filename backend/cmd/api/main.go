@@ -217,9 +217,10 @@ func run() error {
 		if photoStore != nil {
 			waPhotos = receiptPhotoSaver{photoStore}
 		}
+		sessions := whatsapp.NewPostgresSessionStore(pool)
 		engine := whatsapp.NewEngine(
 			whatsapp.RecordProvider(ai.NewChain(textProviders...)),
-			whatsapp.NewPostgresSessionStore(pool),
+			sessions,
 			ledgerService,
 			receipts.NewAIScanner(whatsapp.RecordProvider(visionChain)),
 			waPhotos,
@@ -228,7 +229,7 @@ func run() error {
 			time.Now,
 		)
 		worker := whatsapp.NewWorker(inbound, linkService, userStore, engine, kirimdev,
-			whatsapp.NewPostgresUsageStore(pool), cfg.WADailyTextLimit, cfg.WADailyPhotoLimit, time.Now)
+			whatsapp.NewPostgresUsageStore(pool), sessions, cfg.WADailyTextLimit, cfg.WADailyPhotoLimit, time.Now)
 		background.Add(1)
 		go func() {
 			defer background.Done()

@@ -71,3 +71,9 @@ type SessionStore interface {
 	Load(ctx context.Context, linkID string) (Session, error)
 	Save(ctx context.Context, s Session) error
 }
+
+// SessionPurger removes expired sessions; the worker calls it periodically so
+// conversation state is not kept past its expiry.
+type SessionPurger interface {
+	PurgeExpired(ctx context.Context) (int, error)
+}

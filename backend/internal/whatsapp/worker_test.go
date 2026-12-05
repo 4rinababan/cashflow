@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"cashflow-backend/internal/ai"
+	"cashflow-backend/internal/workspaces"
 )
 
 // --- fakes -----------------------------------------------------------------
@@ -237,6 +238,41 @@ func (f *fakeUsage) ShouldReplyUnregistered(_ context.Context, phone string, now
 	return true, nil
 }
 
+// fakeMemberCheck is the harness membership check: every user is a member
+// unless notMember or err is set.
+type fakeMemberCheck struct {
+	mu        sync.Mutex
+	notMember bool
+	err       error
+	calls     int
+}
+
+func (f *fakeMemberCheck) RequireMembership(_ context.Context, ws, user string) (workspaces.Member, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.err != nil {
+		return workspaces.Member{}, f.err
+	}
+	if f.notMember {
+		return workspaces.Member{}, workspaces.ErrNotFound
+	}
+	return workspaces.Member{WorkspaceID: ws, UserID: user}, nil
+}
+
+// fakeSessionPurger counts PurgeExpired calls.
+type fakeSessionPurger struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *fakeSessionPurger) PurgeExpired(context.Context) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return 0, nil
+}
+
 // failingSessions makes every engine session access fail.
 type failingSessions struct{}
 
@@ -260,27 +296,37 @@ type workerHarness struct {
 	chat   *fakeChat
 	sender *fakeSender
 	usage  *fakeUsage
-	sleeps []time.Duration
-	now    time.Time
-	seq    int
+	// members backs the link service's membership check; purger counts
+	// expired-session purges.
+	members *fakeMemberCheck
+	purger  *fakeSessionPurger
+	sleeps  []time.Duration
+	now     time.Time
+	seq     int
 }
 
 func newWorkerHarness(t *testing.T, sessions SessionStore) *workerHarness {
 	t.Helper()
-	h := &workerHarness{in: &fakeInbound{}, links: newFakeLinkStore(), chat: &fakeChat{}, sender: &fakeSender{}, now: engineNow}
+	h := &workerHarness{in: &fakeInbound{}, links: newFakeLinkStore(), chat: &fakeChat{}, sender: &fakeSender{}, now: engineNow,
+		members: &fakeMemberCheck{}, purger: &fakeSessionPurger{}}
 	clock := func() time.Time { return h.now }
 	h.usage = &fakeUsage{now: clock, replied: map[string]time.Time{}}
 	if sessions == nil {
 		sessions = newMemorySessionStore()
 	}
 	engine := NewEngine(RecordProvider(h.chat), sessions, newFakeLedger(), &fakeScanner{}, &fakePhotoSaver{}, &fakeMedia{}, 0.8, clock)
-	ls := NewLinkService(h.links, fakeUsers{}, fakeMembers{}, fakeAccounts{}, nil, clock)
-	h.w = NewWorker(h.in, ls, fakeUsers{}, engine, h.sender, h.usage, 50, 10, clock)
+	h.w = h.newWorker(engine, clock)
 	h.w.sleep = func(_ context.Context, d time.Duration) error {
 		h.sleeps = append(h.sleeps, d)
 		return nil
 	}
 	return h
+}
+
+// newWorker builds a worker over the harness stores with the given engine.
+func (h *workerHarness) newWorker(engine *Engine, clock func() time.Time) *Worker {
+	ls := NewLinkService(h.links, fakeUsers{}, h.members, fakeAccounts{}, nil, clock)
+	return NewWorker(h.in, ls, fakeUsers{}, engine, h.sender, h.usage, h.purger, 50, 10, clock)
 }
 
 func (h *workerHarness) addLink(status LinkStatus) {
@@ -592,8 +638,7 @@ func TestWorker_SamePhoneProcessedInOrder(t *testing.T) {
 	chat := &orderChat{in: h.in}
 	clock := func() time.Time { return h.now }
 	engine := NewEngine(RecordProvider(chat), newMemorySessionStore(), newFakeLedger(), &fakeScanner{}, &fakePhotoSaver{}, &fakeMedia{}, 0.8, clock)
-	ls := NewLinkService(h.links, fakeUsers{}, fakeMembers{}, fakeAccounts{}, nil, clock)
-	w := NewWorker(h.in, ls, fakeUsers{}, engine, h.sender, h.usage, 50, 10, clock)
+	w := h.newWorker(engine, clock)
 	w.idle = time.Millisecond
 
 	h.in.add(InboundMessage{ID: "2", WAMID: "wamid.2", FromPhone: "081200000000", Kind: KindText, Body: "10rb", ReceivedAt: engineNow.Add(time.Second)})
@@ -646,6 +691,11 @@ func TestWorker_StopsOnContextCancel(t *testing.T) {
 	if h.in.requeues != 1 || h.in.purges != 1 {
 		t.Fatalf("requeues = %d, purges = %d, want 1 each at start", h.in.requeues, h.in.purges)
 	}
+	h.purger.mu.Lock()
+	defer h.purger.mu.Unlock()
+	if h.purger.calls != 1 {
+		t.Fatalf("expired-session purges = %d, want 1 at start", h.purger.calls)
+	}
 }
 
 // --- fix round 1 -------------------------------------------------------------
@@ -673,8 +723,7 @@ func TestWorker_PanicIsRecoveredAndRowFailed(t *testing.T) {
 	clock := func() time.Time { return h.now }
 	chat := &panicOnceChat{}
 	engine := NewEngine(RecordProvider(chat), newMemorySessionStore(), newFakeLedger(), &fakeScanner{}, &fakePhotoSaver{}, &fakeMedia{}, 0.8, clock)
-	ls := NewLinkService(h.links, fakeUsers{}, fakeMembers{}, fakeAccounts{}, nil, clock)
-	w := NewWorker(h.in, ls, fakeUsers{}, engine, h.sender, h.usage, 50, 10, clock)
+	w := h.newWorker(engine, clock)
 	w.idle = time.Millisecond
 
 	h.in.add(InboundMessage{ID: "p1", WAMID: "wamid.p1", FromPhone: "081200000000", Kind: KindText, Body: "beli mie", ReceivedAt: engineNow})
@@ -764,5 +813,90 @@ func TestProcessOne_FailedRowsDoNotCountTowardLimit(t *testing.T) {
 	h.process(t, h.msg(KindText, "halo"))
 	if len(h.chat.reqs) != 1 {
 		t.Fatalf("AI calls = %d, want 1 (failed rows must not use the limit)", len(h.chat.reqs))
+	}
+}
+
+// --- final review fixes --------------------------------------------------------
+
+func TestProcessOne_RemovedMemberIsTreatedAsUnregistered(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.addLink(StatusActive)
+	h.members.notMember = true
+	h.chat.replies = []string{aiJSON("smalltalk", 0.9, "Halo!")}
+
+	m := h.msg(KindText, "beli kopi 25rb")
+	h.process(t, m)
+	h.wantNoAI(t)
+	got := h.lastSent(t)
+	if got.body != "Nomor ini belum terdaftar di Cashflow. Hubungi admin." || got.replyTo != m.WAMID {
+		t.Fatalf("sent = %+v", got)
+	}
+	if l := h.links.links[whLinkID]; l.Status != StatusDeactivated {
+		t.Fatalf("link status = %s, want deactivated", l.Status)
+	}
+	if mc := h.in.markList(); len(mc) != 1 || !mc[0].done {
+		t.Fatalf("marks = %+v, want done", mc)
+	}
+
+	// Later messages (DAFTAR and shortcuts included) follow the
+	// once-per-24h unregistered rule and never reach the engine.
+	h.now = h.now.Add(time.Hour)
+	h.process(t, h.msg(KindText, "daftar "+whCode))
+	h.process(t, h.msg(KindText, "ya"))
+	if n := len(h.sender.list()); n != 1 {
+		t.Fatalf("sends = %d, want 1 (once per 24h)", n)
+	}
+	h.wantNoAI(t)
+	if len(h.usage.rows) != 0 {
+		t.Fatalf("usage rows = %+v", h.usage.rows)
+	}
+}
+
+func TestProcessOne_RemovedMemberShortcutNotHandled(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.addLink(StatusActive)
+	h.members.notMember = true
+
+	h.process(t, h.msg(KindText, "daftar "+whCode))
+	h.wantLastReply(t, "Nomor ini belum terdaftar di Cashflow. Hubungi admin.")
+	if l := h.links.links[whLinkID]; l.Status != StatusDeactivated {
+		t.Fatalf("link status = %s, want deactivated", l.Status)
+	}
+}
+
+func TestProcessOne_MembershipCheckErrorFailsClosed(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.addLink(StatusActive)
+	h.members.err = errors.New("db down")
+	h.chat.replies = []string{aiJSON("smalltalk", 0.9, "Halo!")}
+
+	m := h.msg(KindText, "beli kopi 25rb")
+	h.process(t, m)
+	h.wantNoAI(t)
+	if n := len(h.sender.list()); n != 0 {
+		t.Fatalf("sent %d replies, want none", n)
+	}
+	if mc := h.in.markList(); len(mc) != 1 || mc[0].done || !mc[0].retry || mc[0].reason != reasonProcessing {
+		t.Fatalf("marks = %+v, want MarkFailed(retry=true)", mc)
+	}
+	if st := h.in.status(m.ID); st != "pending" {
+		t.Fatalf("row status = %s, want pending (retried)", st)
+	}
+	if l := h.links.links[whLinkID]; l.Status != StatusActive {
+		t.Fatalf("link status = %s, want active", l.Status)
+	}
+}
+
+func TestProcessOne_NoAICallRecordsNoUsage(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.addLink(StatusActive)
+
+	h.process(t, h.msg(KindText, "   "))
+	h.wantNoAI(t)
+	if len(h.sender.list()) != 1 {
+		t.Fatalf("no reply to the empty message")
+	}
+	if len(h.usage.rows) != 0 {
+		t.Fatalf("usage rows = %+v, want none without an AI call", h.usage.rows)
 	}
 }
