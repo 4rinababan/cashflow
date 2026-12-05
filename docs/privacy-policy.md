@@ -34,7 +34,7 @@ di: **ari.decentindonesia@gmail.com**
 | Kata sandi | Disimpan sebagai hash (bcrypt) — kami sendiri tidak pernah bisa melihat kata sandi asli Anda | Wajib |
 | Nama tampilan | Ditampilkan di aplikasi (termasuk ke anggota workspace lain yang sama dengan Anda) | Wajib |
 | Data akun/kategori/transaksi yang Anda catat | Inti fungsi aplikasi: menghitung saldo dan laporan workspace Anda | Wajib (untuk memakai fitur pencatatan) |
-| Foto struk (jika Anda memakai fitur pindai struk AI atau mengirimnya lewat WhatsApp) | Diproses untuk membaca merchant/tanggal/total secara otomatis, dan disimpan agar bisa dilihat kembali dari transaksinya (lihat §3 dan §7) | Opsional — Anda bisa selalu mencatat transaksi secara manual |
+| Foto struk (jika Anda memakai fitur pindai struk AI atau mengirimnya lewat WhatsApp) | Diproses untuk membaca merchant/tanggal/total secara otomatis, dan disimpan secara privat (lihat §3 dan §7) | Opsional — Anda bisa selalu mencatat transaksi secara manual |
 | Nomor WhatsApp dan isi pesan WhatsApp (hanya jika nomor Anda didaftarkan untuk fitur catat lewat WhatsApp) | Mengenali pengirim, membaca pesan/foto struk Anda, dan membalas | Opsional — fitur ini hanya aktif setelah nomor Anda didaftarkan dan diverifikasi lewat email akun Anda |
 | Email penerima undangan workspace (jika Anda mengundang seseorang) | Mengirim tautan undangan bergabung ke workspace Anda | Opsional — hanya jika Anda memilih memakai fitur berbagi workspace |
 
@@ -66,13 +66,12 @@ perangkat Anda.
   pernah menyimpan transaksi secara otomatis tanpa persetujuan Anda.
 - **Foto struk disimpan.** Foto struk yang Anda pindai di aplikasi (jika
   aplikasi mengirimnya bersama workspace Anda) atau kirim lewat WhatsApp
-  disimpan di penyimpanan privat Cloudflare R2 (bukan tautan publik) agar
-  bisa dibuka kembali dari transaksi terkait. Foto yang **tidak** jadi
+  disimpan di penyimpanan privat Cloudflare R2 (bukan tautan publik)
+  dan dikaitkan dengan transaksi terkait. Foto yang **tidak** jadi
   dilampirkan ke transaksi (mis. Anda tidak mengonfirmasi) dihapus otomatis
   dalam 24 jam. Foto dihapus bersama transaksinya saat transaksi itu Anda
   hapus, dan bersama workspace atau akun Anda saat itu dihapus (§6).
-  Foto hanya bisa dibuka oleh anggota workspace pemilik transaksi, melalui
-  tautan sementara yang berlaku 5 menit.
+  Foto hanya dapat diakses oleh anggota workspace pemilik transaksi.
 - Selain foto, kami menyimpan catatan teknis minim tentang pemakaian fitur AI
   (waktu, jenis, penyedia, status berhasil/gagal) untuk menegakkan batas
   harian dan mencegah penyalahgunaan. Catatan ini **tidak berisi isi struk

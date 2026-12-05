@@ -42,7 +42,7 @@ PRIVASI
 Secara baku data kamu bersifat pribadi. Kamu yang memutuskan kalau mau
 berbagi workspace dengan orang lain — dan itu pun cuma untuk workspace yang
 kamu pilih bagikan, bukan seluruh datamu. Foto struk disimpan di penyimpanan
-privat agar bisa kamu lihat lagi dari transaksinya, dan terhapus bersama
+privat yang hanya dapat diakses oleh anggota workspace, dan terhapus bersama
 transaksi atau akunmu; foto yang tidak kamu simpan dihapus otomatis dalam 24
 jam. Baca kebijakan privasi
 lengkap kami di dalam aplikasi.

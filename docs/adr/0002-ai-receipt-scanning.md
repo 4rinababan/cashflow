@@ -4,8 +4,9 @@
 
 > **Amended by [ADR 0003](0003-whatsapp-channel.md) (WhatsApp channel).**
 > Two statements below changed: (1) "Photo retention" - receipt photos are
-> now stored in a private Cloudflare R2 bucket and are viewable from the
-> transaction (deleted with the transaction; unattached photos are deleted
+> now stored in a private Cloudflare R2 bucket and are tied to the
+> transaction and retrievable through a backend endpoint (the mobile UI to
+> view them is pending, Task 14) (deleted with the transaction; unattached photos are deleted
 > after 24 h); (2) "never auto-post" - still true for the in-app flow, but a
 > clear WhatsApp *text* message at or above the confidence threshold is
 > posted immediately (with "batal" to undo), while photos and uncertain
