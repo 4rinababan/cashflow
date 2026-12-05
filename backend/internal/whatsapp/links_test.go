@@ -65,13 +65,37 @@ func (f *fakeLinkStore) List(context.Context) ([]Link, error) {
 	}
 	return out, nil
 }
-func (f *fakeLinkStore) Update(_ context.Context, l Link) error {
+func (f *fakeLinkStore) Activate(_ context.Context, id, h string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if e, ok := f.links[l.ID]; !ok || e.Status == StatusDeactivated {
-		return ErrNotFound
+	l, ok := f.links[id]
+	if !ok || l.Status != StatusPending || l.VerifyCodeHash != h {
+		return ErrLinkStateChanged
 	}
-	f.links[l.ID] = l
+	l.Status, l.VerifyCodeHash, l.VerifyExpiresAt = StatusActive, "", nil
+	f.links[id] = l
+	return nil
+}
+func (f *fakeLinkStore) ReplaceCode(_ context.Context, id, h string, exp time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	l, ok := f.links[id]
+	if !ok || l.Status != StatusPending {
+		return ErrLinkStateChanged
+	}
+	l.VerifyCodeHash, l.VerifyExpiresAt, l.VerifyAttempts = h, &exp, 0
+	f.links[id] = l
+	return nil
+}
+func (f *fakeLinkStore) Deactivate(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	l, ok := f.links[id]
+	if !ok || l.Status == StatusDeactivated {
+		return ErrLinkStateChanged
+	}
+	l.Status, l.VerifyCodeHash, l.VerifyExpiresAt = StatusDeactivated, "", nil
+	f.links[id] = l
 	return nil
 }
 func (f *fakeLinkStore) RecordAttempt(_ context.Context, id string) (Link, error) {
@@ -384,5 +408,38 @@ func TestGenerateCodeIsSixDigits(t *testing.T) {
 		if err != nil || !re.MatchString(c) {
 			t.Fatalf("code %q err %v", c, err)
 		}
+	}
+}
+
+func TestRegisterAndResend_FailClosedWithoutMailer(t *testing.T) {
+	st := newFakeLinkStore()
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	s := NewLinkService(st, fakeUsers{}, fakeMembers{}, fakeAccounts{}, nil, func() time.Time { return now })
+	if _, err := s.Register(context.Background(), phone, "budi@example.com", "ws1", "acc1"); !errors.Is(err, ErrMailNotConfigured) {
+		t.Fatalf("register: %v", err)
+	}
+	if len(st.links) != 0 {
+		t.Fatal("link created without mail")
+	}
+	st.links["x"] = Link{ID: "x", Status: StatusPending, UserID: "u1", VerifyCodeHash: "h"}
+	if err := s.ResendCode(context.Background(), "x"); !errors.Is(err, ErrMailNotConfigured) {
+		t.Fatalf("resend: %v", err)
+	}
+	if st.links["x"].VerifyCodeHash != "h" {
+		t.Fatal("resend changed link without mail")
+	}
+}
+
+func TestResendAfterActivationFails(t *testing.T) {
+	s, st, ml, _ := newSvc()
+	l := register(t, s)
+	if _, err := s.Verify(context.Background(), phone, lastCode(t, ml)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResendCode(context.Background(), l.ID); !errors.Is(err, ErrLinkNotPending) {
+		t.Fatalf("err = %v", err)
+	}
+	if st.links[l.ID].Status != StatusActive {
+		t.Fatal("link no longer active")
 	}
 }

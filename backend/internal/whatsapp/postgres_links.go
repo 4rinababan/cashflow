@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -70,22 +71,30 @@ func (s *PostgresLinkStore) List(ctx context.Context) ([]Link, error) {
 	return out, rows.Err()
 }
 
-func (s *PostgresLinkStore) Update(ctx context.Context, l Link) error {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE whatsapp_links SET
-			status = $2::text,
-			verify_code_hash = NULLIF($3, ''),
-			verify_expires_at = $4,
-			verify_attempts = $5,
-			activated_at = CASE WHEN $2::text = 'active' THEN COALESCE(activated_at, now()) ELSE activated_at END,
-			deactivated_at = CASE WHEN $2::text = 'deactivated' THEN COALESCE(deactivated_at, now()) ELSE deactivated_at END
-		WHERE id = $1 AND status <> 'deactivated'`,
-		l.ID, string(l.Status), l.VerifyCodeHash, l.VerifyExpiresAt, l.VerifyAttempts)
+func (s *PostgresLinkStore) Activate(ctx context.Context, id, expectedHash string) error {
+	return casResult(s.pool.Exec(ctx, `
+		UPDATE whatsapp_links SET status = 'active', verify_code_hash = NULL, verify_expires_at = NULL, activated_at = now()
+		WHERE id = $1 AND status = 'pending' AND verify_code_hash = $2`, id, expectedHash))
+}
+
+func (s *PostgresLinkStore) ReplaceCode(ctx context.Context, id, hash string, expires time.Time) error {
+	return casResult(s.pool.Exec(ctx, `
+		UPDATE whatsapp_links SET verify_code_hash = $2, verify_expires_at = $3, verify_attempts = 0
+		WHERE id = $1 AND status = 'pending'`, id, hash, expires))
+}
+
+func (s *PostgresLinkStore) Deactivate(ctx context.Context, id string) error {
+	return casResult(s.pool.Exec(ctx, `
+		UPDATE whatsapp_links SET status = 'deactivated', verify_code_hash = NULL, verify_expires_at = NULL, deactivated_at = now()
+		WHERE id = $1 AND status IN ('pending', 'active')`, id))
+}
+
+func casResult(tag pgconn.CommandTag, err error) error {
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrLinkStateChanged
 	}
 	return nil
 }

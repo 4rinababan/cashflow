@@ -42,6 +42,8 @@ var (
 	ErrNotWorkspaceMember = errors.New("user is not a member of the workspace")
 	ErrInvalidAccount     = errors.New("account not usable in this workspace")
 	ErrLinkNotPending     = errors.New("link is not pending")
+	ErrLinkStateChanged   = errors.New("link state changed concurrently")
+	ErrMailNotConfigured  = errors.New("mail is not configured")
 )
 
 // Link ties one WhatsApp number to a user, workspace and default account.
@@ -64,9 +66,15 @@ type LinkStore interface {
 	FindOpenByPhone(ctx context.Context, phone string) (Link, error)
 	Get(ctx context.Context, id string) (Link, error)
 	List(ctx context.Context) ([]Link, error)
-	// Update writes status, code hash, expiry and attempts of a non-deactivated
-	// link; a deactivated or missing row returns ErrNotFound.
-	Update(ctx context.Context, l Link) error
+	// Activate is a compare-and-set: pending + stored hash == expectedHash becomes
+	// active with hash and expiry cleared. No match returns ErrLinkStateChanged.
+	Activate(ctx context.Context, id, expectedHash string) error
+	// ReplaceCode sets a new hash/expiry and resets attempts, only while the
+	// link is pending (else ErrLinkStateChanged).
+	ReplaceCode(ctx context.Context, id, hash string, expires time.Time) error
+	// Deactivate moves a pending or active link to deactivated (else
+	// ErrLinkStateChanged).
+	Deactivate(ctx context.Context, id string) error
 	// RecordAttempt atomically increments verify_attempts of a pending link and
 	// returns the row as it is after the increment (ErrNotFound otherwise).
 	RecordAttempt(ctx context.Context, id string) (Link, error)
@@ -94,6 +102,9 @@ type LinkService struct {
 	now      func() time.Time
 }
 
+// NewLinkService takes a nil mailer when SMTP is not configured: Register and
+// ResendCode then fail with ErrMailNotConfigured before touching any link
+// (never a logging mailer: it would leak codes).
 func NewLinkService(links LinkStore, users UserLookup, members MembershipChecker, accounts AccountLookup, mailer mail.Mailer, now func() time.Time) *LinkService {
 	return &LinkService{links: links, users: users, members: members, accounts: accounts, mailer: mailer, now: now}
 }
@@ -105,6 +116,9 @@ func NewLinkService(links LinkStore, users UserLookup, members MembershipChecker
 // is returned. (If even that deactivation fails the link stays pending and
 // the admin can use ResendCode.) The plaintext code exists only in the email.
 func (s *LinkService) Register(ctx context.Context, rawPhone, userEmail, workspaceID, defaultAccountID string) (Link, error) {
+	if s.mailer == nil {
+		return Link{}, ErrMailNotConfigured
+	}
 	phone, err := NormalizePhone(rawPhone)
 	if err != nil {
 		return Link{}, err
@@ -148,8 +162,7 @@ func (s *LinkService) Register(ctx context.Context, rawPhone, userEmail, workspa
 		return Link{}, err
 	}
 	if err := s.sendCode(ctx, u, phone, code); err != nil {
-		created.Status, created.VerifyCodeHash, created.VerifyExpiresAt = StatusDeactivated, "", nil
-		if uerr := s.links.Update(ctx, created); uerr != nil {
+		if uerr := s.links.Deactivate(ctx, created.ID); uerr != nil {
 			slog.Error("whatsapp: roll back link after email failure failed", "link_id", created.ID, "error", uerr)
 		}
 		return Link{}, fmt.Errorf("send verification email: %w", err)
@@ -162,6 +175,9 @@ func (s *LinkService) Register(ctx context.Context, rawPhone, userEmail, workspa
 // email goes out; if the send fails the error is returned and the admin can
 // simply resend again.
 func (s *LinkService) ResendCode(ctx context.Context, linkID string) error {
+	if s.mailer == nil {
+		return ErrMailNotConfigured
+	}
 	l, err := s.links.Get(ctx, linkID)
 	if err != nil {
 		return err
@@ -177,23 +193,28 @@ func (s *LinkService) ResendCode(ctx context.Context, linkID string) error {
 	if err != nil {
 		return err
 	}
-	l.VerifyCodeHash, l.VerifyExpiresAt, l.VerifyAttempts = hash, &expires, 0
-	if err := s.links.Update(ctx, l); err != nil {
+	if err := s.links.ReplaceCode(ctx, l.ID, hash, expires); errors.Is(err, ErrLinkStateChanged) {
+		return ErrLinkNotPending
+	} else if err != nil {
 		return err
 	}
 	return s.sendCode(ctx, u, l.PhoneE164, code)
 }
 
 func (s *LinkService) Deactivate(ctx context.Context, linkID string) error {
-	l, err := s.links.Get(ctx, linkID)
-	if err != nil {
+	err := s.links.Deactivate(ctx, linkID)
+	if !errors.Is(err, ErrLinkStateChanged) {
 		return err
+	}
+	// No live row matched: already deactivated is success, missing is not found.
+	l, gerr := s.links.Get(ctx, linkID)
+	if gerr != nil {
+		return gerr
 	}
 	if l.Status == StatusDeactivated {
 		return nil
 	}
-	l.Status, l.VerifyCodeHash, l.VerifyExpiresAt = StatusDeactivated, "", nil
-	return s.links.Update(ctx, l)
+	return err
 }
 
 // List returns every link with code material removed.
@@ -251,10 +272,13 @@ func (s *LinkService) Verify(ctx context.Context, phone, code string) (Link, err
 		}
 		return Link{}, ErrCodeInvalid
 	}
-	l.Status, l.VerifyCodeHash, l.VerifyExpiresAt = StatusActive, "", nil
-	if err := s.links.Update(ctx, l); err != nil {
+	if err := s.links.Activate(ctx, l.ID, l.VerifyCodeHash); errors.Is(err, ErrLinkStateChanged) {
+		// A resend or deactivation won the race: this code is no longer valid.
+		return Link{}, ErrCodeInvalid
+	} else if err != nil {
 		return Link{}, err
 	}
+	l.Status = StatusActive
 	return redact(l), nil
 }
 

@@ -63,19 +63,20 @@ func NewWhatsAppHandler(d WhatsAppDeps) *WhatsAppHandler { return &WhatsAppHandl
 
 // flash messages are chosen by fixed key; the query string never carries text.
 var flashMessages = map[string]string{
-	"created":         "Link dibuat dan kode dikirim lewat email.",
-	"resent":          "Kode baru dikirim lewat email.",
-	"deactivated":     "Link dinonaktifkan.",
-	"invalid_phone":   "Nomor telepon tidak valid.",
-	"phone_taken":     "Nomor sudah terhubung.",
-	"unknown_user":    "Email pengguna tidak ditemukan.",
-	"not_member":      "Pengguna bukan anggota workspace itu.",
-	"invalid_account": "Akun tidak valid atau diarsipkan.",
-	"bad_request":     "Isian tidak valid.",
-	"not_found":       "Link tidak ditemukan.",
-	"not_pending":     "Link ini tidak sedang menunggu verifikasi.",
-	"email_failed":    "Email kode gagal dikirim.",
-	"error":           "Terjadi kesalahan.",
+	"created":          "Link dibuat dan kode dikirim lewat email.",
+	"resent":           "Kode baru dikirim lewat email.",
+	"deactivated":      "Link dinonaktifkan.",
+	"invalid_phone":    "Nomor telepon tidak valid.",
+	"phone_taken":      "Nomor sudah terhubung.",
+	"unknown_user":     "Email pengguna tidak ditemukan.",
+	"not_member":       "Pengguna bukan anggota workspace itu.",
+	"invalid_account":  "Akun tidak valid atau diarsipkan.",
+	"bad_request":      "Isian tidak valid.",
+	"mail_unavailable": "Email belum dikonfigurasi; tidak bisa mengirim kode.",
+	"not_found":        "Link tidak ditemukan.",
+	"not_pending":      "Link ini tidak sedang menunggu verifikasi.",
+	"email_failed":     "Email kode gagal dikirim.",
+	"error":            "Terjadi kesalahan.",
 }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -195,6 +196,8 @@ func (h *WhatsAppHandler) CreateLink() http.Handler {
 			h.render(w, r, http.StatusBadRequest, "not_member", email)
 		case errors.Is(err, whatsapp.ErrInvalidAccount):
 			h.render(w, r, http.StatusBadRequest, "invalid_account", email)
+		case errors.Is(err, whatsapp.ErrMailNotConfigured):
+			h.render(w, r, http.StatusServiceUnavailable, "mail_unavailable", email)
 		case errors.Is(err, whatsapp.ErrPhoneTaken):
 			h.render(w, r, http.StatusConflict, "phone_taken", email)
 		default:
@@ -226,6 +229,8 @@ func (h *WhatsAppHandler) linkAction(okKey string, act func(context.Context, str
 			redirectFlash(w, r, okKey)
 		case errors.Is(err, whatsapp.ErrNotFound):
 			h.render(w, r, http.StatusNotFound, "not_found", "")
+		case errors.Is(err, whatsapp.ErrMailNotConfigured):
+			h.render(w, r, http.StatusServiceUnavailable, "mail_unavailable", "")
 		case errors.Is(err, whatsapp.ErrLinkNotPending):
 			h.render(w, r, http.StatusConflict, "not_pending", "")
 		default:

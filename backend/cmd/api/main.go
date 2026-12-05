@@ -179,7 +179,15 @@ func run() error {
 			gaweanPool = nil
 		}
 		adminService = admin.NewService(pool, gaweanPool, cfg.AdminErrorLogPath)
-		linkService := whatsapp.NewLinkService(whatsapp.NewPostgresLinkStore(pool), userStore, workspaceService, ledgerService, mailer, time.Now)
+		// Fail closed: without SMTP the link service gets no mailer (never the
+		// logging NoopMailer, which would print verification codes).
+		var linkMailer mail.Mailer
+		if cfg.SMTPPassword != "" {
+			linkMailer = mailer
+		} else {
+			slog.Warn("SMTP_PASSWORD not set — WhatsApp number registration is disabled (503)")
+		}
+		linkService := whatsapp.NewLinkService(whatsapp.NewPostgresLinkStore(pool), userStore, workspaceService, ledgerService, linkMailer, time.Now)
 		whatsappAdmin = admin.NewWhatsAppHandler(admin.WhatsAppDeps{
 			Links: linkService, Users: userStore, Workspaces: workspaceService, Accounts: ledgerService, Usage: adminService,
 		})

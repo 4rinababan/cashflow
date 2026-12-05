@@ -202,3 +202,16 @@ func TestSummariseUsage(t *testing.T) {
 		t.Fatalf("providers %+v", u.Providers)
 	}
 }
+
+func TestAdminWhatsApp_MailNotConfiguredIs503(t *testing.T) {
+	fl := &errLinks{err: whatsapp.ErrMailNotConfigured}
+	h := NewWhatsAppHandler(WhatsAppDeps{Links: fl, Users: fakeDir{}, Workspaces: fakeDir{}, Accounts: fakeDir{}, Usage: fakeUsage{}})
+	mux := http.NewServeMux()
+	mux.Handle("GET /admin/whatsapp", h.Page())
+	mux.Handle("POST /admin/whatsapp/links", h.CreateLink())
+	_, cookie := getPage(t, mux, "")
+	rec := post(mux, "/admin/whatsapp/links", url.Values{csrfField: {cookie.Value}, "phone": {"0812"}, "email": {"budi@example.com"}, "account": {wsID + "|" + accID}}, cookie)
+	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "belum dikonfigurasi") || strings.Contains(rec.Body.String(), "DAFTAR") {
+		t.Fatalf("code %d body %q", rec.Code, rec.Body.String())
+	}
+}
