@@ -484,3 +484,92 @@ func TestHandleText_AnswerToConfirmDraftNeverAutoPosts(t *testing.T) {
 		t.Fatalf("creates=%d reply=%q", len(h.led.inserted), reply)
 	}
 }
+
+func (h *harness) handle(wamid, text string, aiReplies ...string) (string, error) {
+	h.chat.replies = append(h.chat.replies, aiReplies...)
+	return h.e.HandleText(context.Background(), h.link, "Budi", InboundMessage{WAMID: wamid, FromPhone: h.link.PhoneE164, Kind: KindText, Body: text, ReceivedAt: h.now})
+}
+
+func TestHandleText_PartialPostRetryResumesFromStoredDraft(t *testing.T) {
+	h := newHarness()
+	h.led.failNote, h.led.failCount = "parkir", 1
+	text := "makan 35rb dan parkir 5000"
+	first := aiJSON("create", 0.9, "", item("expense", 35000, "", "Food", "makan"), item("expense", 5000, "", "Transport", "parkir"))
+	if _, err := h.handle("wamid.multi", text, first); err == nil {
+		t.Fatal("want error from the failed second item")
+	}
+	s := h.session(t)
+	if len(s.LastTxIDs) != 1 || s.Pending == nil || s.Pending.PostingWAMID != "wamid.multi" {
+		t.Fatalf("progress not saved: %+v", s)
+	}
+
+	// A reordered model reply on retry must not be used.
+	reordered := aiJSON("create", 0.9, "", item("expense", 5000, "", "Transport", "parkir"), item("expense", 35000, "", "Food", "makan"))
+	reply, err := h.handle("wamid.multi", text, reordered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h.chat.reqs) != 1 {
+		t.Fatalf("retry called the AI (%d calls)", len(h.chat.reqs))
+	}
+	if h.led.live() != 2 || len(h.led.inserted) != 2 || h.led.inserted[0].Note != "makan" || h.led.inserted[1].Note != "parkir" {
+		t.Fatalf("inserted = %+v", h.led.inserted)
+	}
+	if !strings.HasPrefix(reply, "✅ Tercatat, Budi:") || !strings.Contains(reply, "Rp35.000") || !strings.Contains(reply, "Rp5.000") {
+		t.Fatalf("reply = %q", reply)
+	}
+	s = h.session(t)
+	if s.Pending != nil || len(s.LastTxIDs) != 2 || len(s.History) != 2 {
+		t.Fatalf("session after resume = %+v", s)
+	}
+}
+
+func TestHandleText_PartialPostFailureCanBeUndone(t *testing.T) {
+	h := newHarness()
+	h.led.failNote, h.led.failCount = "parkir", 100
+	js := aiJSON("create", 0.9, "", item("expense", 35000, "", "Food", "makan"), item("expense", 5000, "", "Transport", "parkir"))
+	if _, err := h.handle("wamid.multi", "makan 35rb dan parkir 5000", js); err == nil {
+		t.Fatal("want error")
+	}
+	if _, err := h.handle("wamid.multi", "makan 35rb dan parkir 5000"); err == nil {
+		t.Fatal("want error on retry too")
+	}
+	if s := h.session(t); len(s.LastTxIDs) != 1 || s.LastTxIDs[0] != "tx-1" {
+		t.Fatalf("last tx = %v", s.LastTxIDs)
+	}
+	reply, err := h.e.FailedPostReply(context.Background(), h.link, "Budi", "wamid.multi")
+	if err != nil || !strings.HasPrefix(reply, "⚠️ Sebagian tercatat, Budi:") || !strings.Contains(reply, "Rp35.000") || strings.Contains(reply, "Rp5.000") {
+		t.Fatalf("failure reply = %q %v", reply, err)
+	}
+	if h.session(t).Pending != nil {
+		t.Fatal("draft not cleared after final failure")
+	}
+	if r, _ := h.e.FailedPostReply(context.Background(), h.link, "Budi", "wamid.other"); r != "" {
+		t.Fatalf("unrelated wamid reply = %q", r)
+	}
+	if reply := h.send(t, "batal"); !strings.HasPrefix(reply, "↩️ Dibatalkan: ") || h.led.txs["tx-1"].DeletedAt == nil {
+		t.Fatalf("batal reply = %q", reply)
+	}
+}
+
+func TestHandleText_LowConfidenceModelConfirmAsksAgain(t *testing.T) {
+	h := newHarness()
+	h.send(t, "beli es 2000", aiJSON("create", 0.6, "", item("expense", 2000, "", "Food", "es")))
+	reply := h.send(t, "oke deh kayaknya", aiJSON("confirm", 0.5, ""))
+	if len(h.led.inserted) != 0 || !strings.HasPrefix(reply, "Budi, saya catat ini ya:\n") || !strings.HasSuffix(reply, "Simpan? (ya/tidak)") {
+		t.Fatalf("creates=%d reply=%q", len(h.led.inserted), reply)
+	}
+	h.send(t, "oke simpan aja deh", aiJSON("confirm", 0.95, ""))
+	if len(h.led.inserted) != 1 {
+		t.Fatalf("confident model confirm did not post")
+	}
+}
+
+func TestHandleText_LowConfidenceModelCancelAsksForBatal(t *testing.T) {
+	h := newHarness()
+	h.send(t, "beli es 2000", aiJSON("create", 0.95, "", item("expense", 2000, "", "Food", "es")))
+	reply := h.send(t, "hapus yang tadi kali ya", aiJSON("cancel_last", 0.5, ""))
+	if reply != "Ketik *batal* untuk membatalkan transaksi terakhir, Budi." || h.led.txs["tx-1"].DeletedAt != nil {
+		t.Fatalf("reply=%q deleted=%v", reply, h.led.txs["tx-1"].DeletedAt != nil)
+	}
+}

@@ -77,6 +77,9 @@ type fakeLedger struct {
 	byKey    map[string]string
 	inserted []ledger.CreateTransactionInput
 	nextID   int
+	// failNote makes creates whose Note matches fail failCount more times.
+	failNote  string
+	failCount int
 }
 
 func newFakeLedger() *fakeLedger {
@@ -121,6 +124,10 @@ func (f *fakeLedger) ListAccounts(_ context.Context, ws string) ([]ledger.Accoun
 }
 
 func (f *fakeLedger) CreateTransaction(_ context.Context, ws, userID string, in ledger.CreateTransactionInput) (ledger.Transaction, error) {
+	if f.failCount > 0 && in.Note == f.failNote {
+		f.failCount--
+		return ledger.Transaction{}, errors.New("fakeLedger: injected failure")
+	}
 	if in.IdempotencyKey != "" {
 		if id, ok := f.byKey[ws+"/"+in.IdempotencyKey]; ok {
 			return f.txs[id], nil

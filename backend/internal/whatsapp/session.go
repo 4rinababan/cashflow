@@ -42,6 +42,10 @@ type Pending struct {
 	NeedsConfirm bool        `json:"needs_confirm"`
 	FromPhoto    bool        `json:"from_photo"`
 	SourceWAMID  string      `json:"source_wamid"`
+	// PostingWAMID is set, and saved, before the first item is created: it is
+	// the wamid of the message whose handling is posting this draft. A retry
+	// of that message resumes from this draft without calling the AI.
+	PostingWAMID string `json:"posting_wamid,omitempty"`
 }
 
 // Session is the short-lived conversation state of one link.

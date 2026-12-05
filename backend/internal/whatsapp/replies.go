@@ -32,6 +32,20 @@ func replyAIBusy(n string) string {
 	return "Maaf " + n + ", AI sedang sibuk. Coba lagi sebentar atau catat lewat aplikasi."
 }
 
+func replyTypeBatal(n string) string {
+	return "Ketik *batal* untuk membatalkan transaksi terakhir, " + n + "."
+}
+
+// replyPostFailed tells the user a post failed for good, listing what was
+// recorded before the failure.
+func replyPostFailed(n string, posted []postedLine) string {
+	if len(posted) == 0 {
+		return "Maaf " + n + ", transaksi gagal dicatat. Coba lagi sebentar atau catat lewat aplikasi."
+	}
+	return joinLines("⚠️ Sebagian tercatat, "+n+":", posted) +
+		"\nSisanya gagal dicatat, silakan catat lewat aplikasi." + replyUndoHint
+}
+
 func replyAskAmount(n string) string    { return "Berapa totalnya, " + n + "?" }
 func replyAskDirection(n string) string { return "Ini pengeluaran atau pemasukan, " + n + "?" }
 func replyAskDate(n string) string      { return "Tanggalnya kapan, " + n + "? Contoh: kemarin, 30 Nov." }

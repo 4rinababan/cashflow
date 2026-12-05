@@ -91,12 +91,13 @@ func (e *Engine) HandleText(ctx context.Context, link Link, displayName string, 
 		return "", fmt.Errorf("load whatsapp session: %w", err)
 	}
 	sess.LinkID = link.ID
-	if sess.ExpiresAt.Before(now) {
+	resume := sess.Pending != nil && sess.Pending.PostingWAMID != "" && sess.Pending.PostingWAMID == msg.WAMID
+	if !resume && sess.ExpiresAt.Before(now) {
 		sess.History, sess.Pending, sess.LastTxIDs, sess.LastTxAt = nil, nil, nil, nil
 	}
 
 	t := &turn{
-		e: e, link: link, name: displayName, msg: msg, now: now, sess: &sess,
+		e: e, link: link, name: displayName, msg: msg, now: now, sess: &sess, resume: resume,
 		text: truncateRunes(strings.TrimSpace(msg.Body), maxInputRunes),
 	}
 	reply, err := t.run(ctx)
@@ -126,6 +127,9 @@ type turn struct {
 	text string
 	now  time.Time
 	sess *Session
+	// resume is true when this message already started posting a draft and
+	// failed part-way: the stored draft is posted again, without the AI.
+	resume bool
 
 	cats     []ledger.Category
 	accounts []ledger.AccountBalance
@@ -136,6 +140,12 @@ type turn struct {
 }
 
 func (t *turn) run(ctx context.Context) (string, error) {
+	if t.resume {
+		if err := t.loadLists(ctx); err != nil {
+			return "", err
+		}
+		return t.post(ctx, t.sess.Pending)
+	}
 	switch shortcut(t.text) {
 	case intentConfirm:
 		return t.confirm(ctx)
@@ -165,13 +175,22 @@ func (t *turn) run(ctx context.Context) (string, error) {
 		return replyAIBusy(t.name), nil
 	}
 
+	// A model-chosen confirm or cancel (non-literal wording) acts only with
+	// enough confidence; otherwise the user is asked to be explicit.
+	sure := mi.Confidence >= t.e.minConfidence
 	switch mi.Intent {
 	case intentConfirm:
-		return t.confirm(ctx)
+		if sure {
+			return t.confirm(ctx)
+		}
+		return t.askConfirmAgain(ctx)
 	case intentReject:
 		return t.reject(), nil
 	case intentCancelLast:
-		return t.cancelLast(ctx)
+		if sure {
+			return t.cancelLast(ctx)
+		}
+		return replyTypeBatal(t.name), nil
 	case intentCreate:
 		return t.create(ctx, mi)
 	case intentAnswer:
@@ -451,21 +470,34 @@ func (t *turn) confirm(ctx context.Context) (string, error) {
 	return t.post(ctx, &p)
 }
 
+// askConfirmAgain re-sends the confirm question (or the missing-field
+// question) for the pending draft without posting it.
+func (t *turn) askConfirmAgain(ctx context.Context) (string, error) {
+	prev := t.sess.Pending
+	if prev == nil || len(prev.Items) == 0 {
+		return replyNothingPending(t.name), nil
+	}
+	p := *prev
+	p.Items = append([]DraftItem(nil), prev.Items...)
+	return t.decide(ctx, &p, modelIntent{}, false)
+}
+
 func (t *turn) reject() string {
 	t.sess.Pending = nil
 	return replyDropped
 }
 
 // post creates every item. A key that already exists returns the original
-// transaction (idempotent replay), which counts as success.
+// transaction (idempotent replay), which counts as success. Before the first
+// create the draft is saved with PostingWAMID, and each posted transaction
+// is added to LastTxIDs as it goes; on a failure that state is saved, so a
+// retry resumes from the stored draft and "batal" can undo a partial post.
 func (t *turn) post(ctx context.Context, p *Pending) (string, error) {
 	wamid := p.SourceWAMID
 	if wamid == "" {
 		wamid = t.msg.WAMID
 	}
-	var ids []string
-	var lines []postedLine
-	lastAt := t.now
+	var inputs []ledger.CreateTransactionInput
 	for i, it := range p.Items {
 		cat, okCat := MatchCategory(it.Category, it.Direction, t.cats)
 		acc, okAcc := MatchAccount(it.Account, t.accounts, t.link.DefaultAccountID)
@@ -473,7 +505,7 @@ func (t *turn) post(ctx context.Context, p *Pending) (string, error) {
 		if !okCat || !okAcc || errDate != nil || !it.Direction.Valid() || it.AmountMinor <= 0 || it.AmountMinor > MaxAmountMinor {
 			return "", fmt.Errorf("whatsapp draft item %d failed validation at post time", i)
 		}
-		tx, err := t.e.ledger.CreateTransaction(ctx, t.link.WorkspaceID, t.link.UserID, ledger.CreateTransactionInput{
+		inputs = append(inputs, ledger.CreateTransactionInput{
 			AccountID:      acc.ID,
 			CategoryID:     cat.ID,
 			Direction:      it.Direction,
@@ -485,25 +517,107 @@ func (t *turn) post(ctx context.Context, p *Pending) (string, error) {
 			Source:         ledger.SourceWhatsApp,
 			ReceiptPhotoID: it.ReceiptPhotoID,
 		})
+	}
+
+	if p.PostingWAMID == "" {
+		marked := *p
+		marked.PostingWAMID = t.msg.WAMID
+		p = &marked
+		t.sess.LastTxIDs, t.sess.LastTxAt = nil, nil
+	}
+	t.sess.Pending = p
+	if err := t.saveProgress(ctx); err != nil {
+		return "", err
+	}
+
+	var lines []postedLine
+	var seen []string
+	for i, in := range inputs {
+		tx, err := t.e.ledger.CreateTransaction(ctx, t.link.WorkspaceID, t.link.UserID, in)
 		if err != nil {
-			return "", fmt.Errorf("post whatsapp item %d: %w", i, err)
+			postErr := fmt.Errorf("post whatsapp item %d: %w", i, err)
+			if saveErr := t.saveProgress(ctx); saveErr != nil {
+				return "", errors.Join(postErr, saveErr)
+			}
+			return "", postErr
 		}
-		if tx.DeletedAt != nil || containsString(ids, tx.ID) {
+		if tx.DeletedAt != nil || containsString(seen, tx.ID) {
 			continue
 		}
-		ids = append(ids, tx.ID)
+		seen = append(seen, tx.ID)
 		lines = append(lines, t.txLine(tx))
-		if !tx.CreatedAt.IsZero() && tx.CreatedAt.Before(lastAt) {
-			lastAt = tx.CreatedAt
-		}
+		t.recordPosted(tx)
 	}
 	t.sess.Pending = nil
-	if len(ids) == 0 {
+	if len(lines) == 0 {
 		return replyAlreadyGone, nil
 	}
-	t.sess.LastTxIDs = ids
-	t.sess.LastTxAt = &lastAt
 	return replyPosted(t.name, lines), nil
+}
+
+// recordPosted adds tx to LastTxIDs (once) and keeps LastTxAt at the
+// earliest creation time, never later than now.
+func (t *turn) recordPosted(tx ledger.Transaction) {
+	if !containsString(t.sess.LastTxIDs, tx.ID) {
+		t.sess.LastTxIDs = append(t.sess.LastTxIDs, tx.ID)
+	}
+	at := t.now
+	if !tx.CreatedAt.IsZero() && tx.CreatedAt.Before(at) {
+		at = tx.CreatedAt
+	}
+	if t.sess.LastTxAt == nil || at.Before(*t.sess.LastTxAt) {
+		t.sess.LastTxAt = &at
+	}
+}
+
+// saveProgress persists the session mid-post (history is added only when
+// the message completes).
+func (t *turn) saveProgress(ctx context.Context) error {
+	s := *t.sess
+	s.ExpiresAt = t.now.Add(sessionTTL)
+	if err := t.e.sessions.Save(ctx, s); err != nil {
+		return fmt.Errorf("save whatsapp posting progress: %w", err)
+	}
+	return nil
+}
+
+// FailedPostReply is for the worker after the final failed attempt of
+// message wamid. When that message was posting a draft, it clears the draft
+// (keeping LastTxIDs so "batal" still works) and returns a reply listing
+// what was recorded. It returns "" when the message was not posting
+// anything, so the worker sends its own generic failure reply.
+func (e *Engine) FailedPostReply(ctx context.Context, link Link, displayName, wamid string) (string, error) {
+	sess, err := e.sessions.Load(ctx, link.ID)
+	if err != nil {
+		return "", fmt.Errorf("load whatsapp session: %w", err)
+	}
+	if wamid == "" || sess.Pending == nil || sess.Pending.PostingWAMID != wamid {
+		return "", nil
+	}
+	t := &turn{e: e, link: link, name: displayName, now: e.now(), sess: &sess}
+	var lines []postedLine
+	if len(sess.LastTxIDs) > 0 {
+		if err := t.loadLists(ctx); err != nil {
+			return "", err
+		}
+		for _, id := range sess.LastTxIDs {
+			tx, err := e.ledger.GetTransaction(ctx, link.WorkspaceID, id)
+			if errors.Is(err, ledger.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return "", fmt.Errorf("get posted transaction: %w", err)
+			}
+			if tx.DeletedAt == nil {
+				lines = append(lines, t.txLine(tx))
+			}
+		}
+	}
+	sess.Pending = nil
+	if err := e.sessions.Save(ctx, sess); err != nil {
+		return "", fmt.Errorf("save whatsapp session: %w", err)
+	}
+	return replyPostFailed(displayName, lines), nil
 }
 
 // cancelLast deletes the last posted transactions, only within the undo
