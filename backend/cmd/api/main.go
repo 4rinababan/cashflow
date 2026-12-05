@@ -69,8 +69,9 @@ func run() error {
 	}
 
 	tokenIssuer := auth.NewTokenIssuer(signingKey)
+	userStore := users.NewPostgresStore(pool)
 	authService := auth.NewService(
-		users.NewPostgresStore(pool),
+		userStore,
 		auth.NewPostgresRefreshTokenStore(pool),
 		tokenIssuer,
 	)
@@ -148,7 +149,7 @@ func run() error {
 		if visionBase == "" {
 			visionBase = "https://api.cloudflare.com/client/v4/accounts/" + cfg.WorkersAIAccountID + "/ai"
 		}
-		workersVision := ai.NewWorkersAIRun("workers-ai", visionBase, cfg.WorkersAIAPIToken, cfg.WorkersAIVisionModel, nil)
+		workersVision := ai.NewWorkersAIRun("workers-ai-vision", visionBase, cfg.WorkersAIAPIToken, cfg.WorkersAIVisionModel, nil)
 		visionProviders = []ai.Chat{workersVision, gemini}
 	}
 	visionChain := ai.NewChain(visionProviders...)
@@ -170,6 +171,7 @@ func run() error {
 	reportsService := reports.NewService(reports.NewPostgresStore(pool))
 
 	var adminService *admin.Service
+	var whatsappAdmin *admin.WhatsAppHandler
 	if cfg.AdminUser != "" && cfg.AdminPassword != "" {
 		gaweanPool, err := admin.ConnectGawean(ctx, cfg.GaweanDatabaseURL)
 		if err != nil {
@@ -177,6 +179,10 @@ func run() error {
 			gaweanPool = nil
 		}
 		adminService = admin.NewService(pool, gaweanPool, cfg.AdminErrorLogPath)
+		linkService := whatsapp.NewLinkService(whatsapp.NewPostgresLinkStore(pool), userStore, workspaceService, ledgerService, mailer, time.Now)
+		whatsappAdmin = admin.NewWhatsAppHandler(admin.WhatsAppDeps{
+			Links: linkService, Users: userStore, Workspaces: workspaceService, Accounts: ledgerService, Usage: adminService,
+		})
 	} else {
 		slog.Warn("ADMIN_USER/ADMIN_PASSWORD not set — the /admin dashboard is disabled")
 	}
@@ -198,6 +204,7 @@ func run() error {
 		AdminService:     adminService,
 		AdminUser:        cfg.AdminUser,
 		AdminPassword:    cfg.AdminPassword,
+		WhatsAppAdmin:    whatsappAdmin,
 		WhatsAppWebhook:  whatsappWebhook,
 	})
 

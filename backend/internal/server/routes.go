@@ -31,6 +31,8 @@ type Deps struct {
 	AdminService  *admin.Service
 	AdminUser     string
 	AdminPassword string
+	// WhatsAppAdmin is the number-link admin page; nil skips its routes.
+	WhatsAppAdmin *admin.WhatsAppHandler
 	// WhatsAppWebhook is nil when the WhatsApp channel is not configured; the
 	// POST /webhooks/kirimdev route is then not registered.
 	WhatsAppWebhook http.Handler
@@ -115,6 +117,12 @@ func NewRouter(deps Deps) http.Handler {
 		requireAdmin := admin.RequireBasicAuth(deps.AdminUser, deps.AdminPassword)
 		mux.Handle("GET /admin", requireAdmin(admin.DashboardHandler(deps.AdminService)))
 		mux.Handle("GET /admin/api/stats", requireAdmin(admin.StatsAPIHandler(deps.AdminService)))
+		if h := deps.WhatsAppAdmin; h != nil {
+			mux.Handle("GET /admin/whatsapp", requireAdmin(h.Page()))
+			mux.Handle("POST /admin/whatsapp/links", requireAdmin(h.CreateLink()))
+			mux.Handle("POST /admin/whatsapp/links/{id}/resend", requireAdmin(h.Resend()))
+			mux.Handle("POST /admin/whatsapp/links/{id}/deactivate", requireAdmin(h.Deactivate()))
+		}
 	}
 
 	// KirimDev webhook: no JWT, authenticated by its HMAC signature inside the
