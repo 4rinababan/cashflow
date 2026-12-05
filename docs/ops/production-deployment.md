@@ -7,13 +7,18 @@ not obvious from the code alone.
 
 ## Where it runs
 
-- **VPS**: `103.89.7.185`, user `cashflow`, SSH key `~/.ssh/cahsflow.pem` (on
-  the machine that manages this deployment). Ubuntu 22.04, Docker + Docker
-  Compose installed.
+- **VPS** (since 2026-12-05): `103.89.7.184`, user `bot-service`, SSH key
+  `~/.ssh/bot-service.pem` (in the WSL home of the machine that manages this
+  deployment). Ubuntu, Docker + Docker Compose installed.
+  - The previous VPS (`103.89.7.185`, user `cashflow`) presented new host
+    keys on 2026-12-05 and no longer served Cashflow; its database and
+    backups were not recoverable, so Cashflow was redeployed here with an
+    empty database.
 - **This is a shared VPS.** It already runs a separate, unrelated production
-  app (`gawean-management` / TaskManagement) under a Docker Compose project
-  named `deploy` — containers `deploy-web-1`, `deploy-db-1`,
-  `deploy-db-backup-1`, `deploy-caddy-1`. Cashflow's own stack is a
+  app (`rxtrade`) under a Docker Compose project named `rxtrade` —
+  containers `rxtrade-api-1`, `rxtrade-worker-1`, `rxtrade-ai-1`,
+  `rxtrade-postgres-1`, `rxtrade-caddy-1` — deployed by its own GitHub
+  Actions runner in `~/actions-runner`. Cashflow's own stack is a
   completely separate Compose project (`cashflow`, directory `~/cashflow/`
   on the VPS) with its own Postgres, network, and volume — nothing is
   shared with that other app except the reverse proxy (see below), and
@@ -21,10 +26,9 @@ not obvious from the code alone.
   starve that app even by accident. Do not assume this VPS is dedicated to
   Cashflow.
 - **Code layout on the VPS**: `~/cashflow/` is a real `git clone` of
-  <https://github.com/4rinababan/cashflow> (private repo) — not an `rsync`
-  target anymore (that was the original, first-cut approach; superseded the
-  next day once a proper deploy flow was worth setting up). `~/cashflow/.env`
-  (mode 600, git-ignored) holds production secrets.
+  <https://github.com/4rinababan/cashflow> over https (the repo is public,
+  so no deploy key is needed). `~/cashflow/.env` (mode 600, git-ignored)
+  holds production secrets.
 - **Domain**: `https://api.laburaku.com` → this VPS. DNS is managed
   separately from this deployment (DNS Management panel for `laburaku.com`).
 
@@ -43,7 +47,7 @@ nothing currently depends on them.
 ## Deploying
 
 ```bash
-ssh -i ~/.ssh/cahsflow.pem cashflow@103.89.7.185
+ssh -i ~/.ssh/bot-service.pem bot-service@103.89.7.184
 ~/cashflow/scripts/deploy-vps.sh
 ```
 
@@ -52,11 +56,7 @@ That one script does everything: `git fetch` + hard-reset to
 print status, and re-apply the shared Caddy route (idempotent — see
 below). It's meant to be safe to re-run if it fails partway.
 
-**GitHub access**: the VPS has its own SSH keypair
-(`~/.ssh/github_cashflow_deploy`) registered as a **read-only deploy key**
-on the repo (Settings → Deploy keys) — not a personal token, and it can
-only pull this one repo, nothing else on the account. `~/.ssh/config` on
-the VPS points `github.com` at that key.
+**GitHub access**: anonymous https pull (public repo); nothing to rotate.
 
 ## Resource isolation
 
@@ -66,7 +66,7 @@ the VPS points `github.com` at that key.
 other app's whole stack normally uses well under 500MB, so this leaves
 comfortable headroom for both — the actual point of the limits is a hard
 ceiling: a leak or a runaway request storm in Cashflow can eat at most
-768MB, never the whole box, so it can never take `gawean-management` down
+768MB, never the whole box, so it can never take `rxtrade` down
 as a side effect. Check current usage any time with `docker stats
 --no-stream`; check the limits actually took with
 `docker inspect cashflow-api-1 --format '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}'`.
@@ -92,52 +92,44 @@ column of `docker compose ps` after every manual deploy to be sure (it
 should show bare `8080/tcp` / `5432/tcp`, never `0.0.0.0:...`).
 
 HTTPS for `api.laburaku.com` is handled by the **existing shared Caddy**
-(`deploy-caddy-1`), not a Caddy of Cashflow's own — there's nowhere else for
+(`rxtrade-caddy-1`), not a Caddy of Cashflow's own — there's nowhere else for
 it to go, since that container already owns host ports 80/443. Two things
 make this work, both deliberately *not* touching anything that belongs to
-the `gawean-management` project:
+the `rxtrade` project:
 
-1. `docker network connect cashflow_default deploy-caddy-1` — attaches
+1. `docker network connect cashflow_default rxtrade-caddy-1` — attaches
    the shared Caddy container to Cashflow's Docker network (in addition to
-   its own), so it can reach the `api` container by name. Safe, reversible
-   (`docker network disconnect cashflow_default deploy-caddy-1`),
-   does not restart the container or touch its files.
-2. A route for `api.laburaku.com → reverse_proxy api:8080` was added
-   directly to Caddy's **running** config via its admin API
-   (`http://127.0.0.1:2019/config/...`, reachable only from inside the
-   container — `docker exec deploy-caddy-1 curl ...`), **not** by editing
-   `deploy-caddy-1`'s actual `Caddyfile`. That file lives at
-   `/opt/taskmanagement/actions-runner/_work/gawean-management/gawean-management/deploy/Caddyfile`
-   on the host — inside `gawean-management`'s own CI/CD working directory —
-   so it gets overwritten by that project's own deploy pipeline. Editing it
-   directly would have been fragile and is exactly what this approach
-   avoids.
+   its own). Safe, reversible
+   (`docker network disconnect cashflow_default rxtrade-caddy-1`), does not
+   restart the container or touch its files.
+2. A route for `api.laburaku.com → reverse_proxy cashflow-api-1:8080`
+   (`cashflow-caddy-route.json`) is added to Caddy's **running** config via
+   its admin API (`http://127.0.0.1:2019/config/...`, reachable only from
+   inside the container — `docker exec rxtrade-caddy-1 wget ...`; the caddy
+   image has busybox `wget` but no `curl`), **not** by editing rxtrade's
+   Caddyfile, which is baked into rxtrade's image by its own CI/CD.
+   - The upstream is the container name `cashflow-api-1`, never the service
+     alias `api`: rxtrade also has a service called `api` on the network
+     Caddy already belongs to, so `api:8080` could resolve to rxtrade's API.
 
 **The consequence**: this route lives only in Caddy's in-memory config. It
-is lost if `deploy-caddy-1` is ever restarted (a host reboot, or
-`gawean-management`'s own deploy process restarting it) — Caddy reloads
-from the Caddyfile on restart, which still only has `gawean-management`'s
-own site block.
+is lost if `rxtrade-caddy-1` is ever restarted (a host reboot, or rxtrade's
+own deploy recreating it) — Caddy reloads from rxtrade's Caddyfile on
+restart.
 
-**This is handled automatically now**, not just documented as a manual
-fix: `scripts/reapply-caddy-route.sh` is idempotent (checks whether the
-route is already present before touching anything) and runs from cron
+**This is handled automatically**: `scripts/reapply-caddy-route.sh` is
+idempotent (re-attaches the network and re-adds the route only when
+missing; exits non-zero if the Caddy container is gone) and runs from cron
 every 10 minutes:
 
 ```
-*/10 * * * * /home/cashflow/cashflow/scripts/reapply-caddy-route.sh >> /home/cashflow/cashflow-monitor/caddy-route.log 2>&1
+*/10 * * * * /home/bot-service/cashflow/scripts/reapply-caddy-route.sh >> /home/bot-service/cashflow-monitor/caddy-route.log 2>&1
 ```
 
 So a Caddy restart causes at most a ~10-minute gap, self-heals with no one
 having to notice or intervene, and `monitor.py` (below) would catch and
 email about the gap regardless. To force it immediately instead of waiting
 for cron: `~/cashflow/scripts/reapply-caddy-route.sh`.
-
-A more durable long-term fix would be for `gawean-management`'s own
-Caddyfile to `import` an external, not-CI-managed directory of site
-configs — but that's a change to a *different* project's deployment
-pipeline and is out of scope here; flag it to whoever owns that project if
-this keeps being a recurring annoyance.
 
 ## Secrets
 
@@ -227,7 +219,7 @@ and the public URL was re-tested immediately after).
 over the network) is scheduled via cron:
 
 ```
-0 3 * * * /home/cashflow/cashflow/scripts/backup-docker.sh cashflow-postgres-1 cashflow cashflow /home/cashflow/cashflow-backups >> /home/cashflow/cashflow-backups/backup.log 2>&1
+0 3 * * * /home/bot-service/cashflow/scripts/backup-docker.sh cashflow-postgres-1 cashflow cashflow /home/bot-service/cashflow-backups >> /home/bot-service/cashflow-backups/backup.log 2>&1
 ```
 
 Daily at 03:00 Asia/Jakarta (the VPS's local time). Dumps land in
@@ -252,7 +244,7 @@ actually need it under pressure, not during an incident.
 every 5 minutes via cron:
 
 ```
-*/5 * * * * /usr/bin/python3 /home/cashflow/cashflow/scripts/monitor.py >> /home/cashflow/cashflow-monitor/monitor.log 2>&1
+*/5 * * * * /usr/bin/python3 /home/bot-service/cashflow/scripts/monitor.py >> /home/bot-service/cashflow-monitor/monitor.log 2>&1
 ```
 
 It emails **ari.decentindonesia@gmail.com** (using the same SMTP account
@@ -299,7 +291,7 @@ rather poll than read HTML.
 `scripts/log-watch.py` runs every 5 minutes via cron:
 
 ```
-*/5 * * * * /usr/bin/python3 /home/cashflow/cashflow/scripts/log-watch.py >> /home/cashflow/cashflow-monitor/log-watch.log 2>&1
+*/5 * * * * /usr/bin/python3 /home/bot-service/cashflow/scripts/log-watch.py >> /home/bot-service/cashflow-monitor/log-watch.log 2>&1
 ```
 
 For both `cashflow-api-1` and `deploy-web-1` (gawean's web container), it
