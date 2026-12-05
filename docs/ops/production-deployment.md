@@ -97,11 +97,17 @@ it to go, since that container already owns host ports 80/443. Two things
 make this work, both deliberately *not* touching anything that belongs to
 the `rxtrade` project:
 
-1. `docker network connect cashflow_default rxtrade-caddy-1` — attaches
-   the shared Caddy container to Cashflow's Docker network (in addition to
-   its own). Safe, reversible
-   (`docker network disconnect cashflow_default rxtrade-caddy-1`), does not
+1. A dedicated Docker network, `cashflow_edge`, holds only
+   `rxtrade-caddy-1` and `cashflow-api-1` (`docker network connect`, which
+   adds no compose service alias). Safe, reversible
+   (`docker network disconnect cashflow_edge rxtrade-caddy-1`), does not
    restart the container or touch its files.
+   - **Never attach Caddy to `cashflow_default`.** There the Cashflow API
+     carries the compose alias `api`, and rxtrade's Caddyfile proxies
+     `/api/*` to `api:8080`. On 2026-12-05 that happened for a few minutes
+     and rxtrade's MT5 EA and vps-agent requests got 404s from Cashflow.
+     The reapply script now refuses (and detaches) if `api` inside Caddy
+     could resolve to Cashflow.
 2. A route for `api.laburaku.com → reverse_proxy cashflow-api-1:8080`
    (`cashflow-caddy-route.json`) is added to Caddy's **running** config via
    its admin API (`http://127.0.0.1:2019/config/...`, reachable only from
@@ -118,8 +124,10 @@ own deploy recreating it) — Caddy reloads from rxtrade's Caddyfile on
 restart.
 
 **This is handled automatically**: `scripts/reapply-caddy-route.sh` is
-idempotent (re-attaches the network and re-adds the route only when
-missing; exits non-zero if the Caddy container is gone) and runs from cron
+idempotent (re-attaches both containers to `cashflow_edge` — a Cashflow
+redeploy recreates `cashflow-api-1` without it — and re-adds the route only
+when missing; exits non-zero if either container is gone or the `api` guard
+trips) and runs from cron
 every 10 minutes:
 
 ```

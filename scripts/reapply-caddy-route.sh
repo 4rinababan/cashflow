@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Idempotently ensures the shared Caddy container (another app's, on the
 # same VPS — see docs/ops/production-deployment.md) has a live route for
-# api.laburaku.com -> cashflow-api-1:8080. Safe to run repeatedly (e.g. from
-# cron as a self-healing check) — does nothing if the route is already present.
+# api.laburaku.com -> cashflow-api-1:8080 over the cashflow_edge network.
+# Safe to run repeatedly (e.g. from cron as a self-healing check) — does nothing if the route is already present.
 #
 # Why this exists at all: the route lives only in Caddy's in-memory config,
 # added via its admin API rather than by editing that other app's own
@@ -19,20 +19,47 @@
 set -euo pipefail
 
 CADDY_CONTAINER="${CADDY_CONTAINER:-rxtrade-caddy-1}"
-CASHFLOW_NETWORK="cashflow_default"
+API_CONTAINER="cashflow-api-1"
+# A dedicated network holding only Caddy and the Cashflow API. Never attach
+# Caddy to cashflow_default: there the Cashflow API carries the compose
+# alias `api`, and the other app's Caddyfile proxies to `api:8080`, so its
+# traffic would land on Cashflow. `docker network connect` adds no service
+# alias, so on this network the API is reachable only as cashflow-api-1.
+EDGE_NETWORK="cashflow_edge"
 ROUTE_HOST="api.laburaku.com"
 ROUTE_FILE="$(dirname "$0")/../cashflow-caddy-route.json"
 ADMIN_ROUTES="http://127.0.0.1:2019/config/apps/http/servers/srv0/routes"
 
-if ! docker inspect "$CADDY_CONTAINER" >/dev/null 2>&1; then
-  echo "Caddy container ($CADDY_CONTAINER) not found — $ROUTE_HOST is not being served." >&2
-  exit 1
-fi
+for c in "$CADDY_CONTAINER" "$API_CONTAINER"; do
+  if ! docker inspect "$c" >/dev/null 2>&1; then
+    echo "Container $c not found — $ROUTE_HOST is not being served." >&2
+    exit 1
+  fi
+done
 
-if ! docker inspect "$CADDY_CONTAINER" \
-  --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' \
-  | grep -qw "$CASHFLOW_NETWORK"; then
-  docker network connect "$CASHFLOW_NETWORK" "$CADDY_CONTAINER"
+docker network inspect "$EDGE_NETWORK" >/dev/null 2>&1 \
+  || docker network create "$EDGE_NETWORK" >/dev/null
+
+on_network() {
+  docker inspect "$1" \
+    --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' \
+    | grep -qw "$2"
+}
+
+for c in "$CADDY_CONTAINER" "$API_CONTAINER"; do
+  on_network "$c" "$EDGE_NETWORK" || docker network connect "$EDGE_NETWORK" "$c"
+done
+
+# Guard: the other app's `api` name must never resolve to Cashflow.
+API_IP="$(docker inspect "$API_CONTAINER" \
+  --format "{{(index .NetworkSettings.Networks \"$EDGE_NETWORK\").IPAddress}}")"
+if on_network "$CADDY_CONTAINER" cashflow_default \
+  || docker exec "$CADDY_CONTAINER" nslookup api 127.0.0.11 2>/dev/null \
+    | grep '^Address' | grep -v ':53' | grep -qw "$API_IP"; then
+  echo "In $CADDY_CONTAINER, 'api' could resolve to $API_CONTAINER — detaching." >&2
+  docker network disconnect "$EDGE_NETWORK" "$CADDY_CONTAINER"
+  docker network disconnect cashflow_default "$CADDY_CONTAINER" 2>/dev/null || true
+  exit 1
 fi
 
 CURRENT_ROUTES="$(docker exec "$CADDY_CONTAINER" wget -q -O- "$ADMIN_ROUTES")"
