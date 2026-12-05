@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -81,15 +82,16 @@ func run() error {
 	var photoAttacher ledger.PhotoAttacher
 	var receiptURLs ledger.ReceiptURLs
 	var receiptPhotos receipts.PhotoSaver
+	var photoStore *receiptstore.Service
 	if cfg.R2Enabled() {
 		objects, err := receiptstore.NewR2ObjectStore(ctx, cfg.R2AccountID, cfg.R2AccessKeyID, cfg.R2SecretAccessKey, cfg.R2Bucket)
 		if err != nil {
 			return fmt.Errorf("init receipt object store: %w", err)
 		}
-		photos := receiptstore.NewService(objects, receiptstore.NewPostgresStore(pool), time.Now)
-		photoAttacher = photoAttacherAdapter{photos}
-		receiptURLs = receiptURLAdapter{photos}
-		receiptPhotos = receiptPhotoSaver{photos}
+		photoStore = receiptstore.NewService(objects, receiptstore.NewPostgresStore(pool), time.Now)
+		photoAttacher = photoAttacherAdapter{photoStore}
+		receiptURLs = receiptURLAdapter{photoStore}
+		receiptPhotos = receiptPhotoSaver{photoStore}
 	} else {
 		slog.Warn("R2_* not fully set — receipt photos are disabled")
 	}
@@ -141,7 +143,7 @@ func run() error {
 
 	// Vision chain: Workers AI first (when an account is configured), Gemini
 	// as fallback. Gemini alone when Workers AI is not configured. The text
-	// chain (Workers AI text model + Gemini) is built where it is first used.
+	// chain (Workers AI text model + Gemini) is built with the WhatsApp worker.
 	gemini := ai.NewOpenAICompatible("gemini", cfg.AIEndpoint, cfg.AIAPIKey, cfg.AIModel, nil)
 	visionProviders := []ai.Chat{gemini}
 	if cfg.WorkersAIAccountID != "" {
@@ -170,6 +172,16 @@ func run() error {
 
 	reportsService := reports.NewService(reports.NewPostgresStore(pool))
 
+	// Fail closed: without SMTP the link service gets no mailer (never the
+	// logging NoopMailer, which would print verification codes).
+	var linkMailer mail.Mailer
+	if cfg.SMTPPassword != "" {
+		linkMailer = mailer
+	} else {
+		slog.Warn("SMTP_PASSWORD not set — WhatsApp number registration is disabled (503)")
+	}
+	linkService := whatsapp.NewLinkService(whatsapp.NewPostgresLinkStore(pool), userStore, workspaceService, ledgerService, linkMailer, time.Now)
+
 	var adminService *admin.Service
 	var whatsappAdmin *admin.WhatsAppHandler
 	if cfg.AdminUser != "" && cfg.AdminPassword != "" {
@@ -179,15 +191,6 @@ func run() error {
 			gaweanPool = nil
 		}
 		adminService = admin.NewService(pool, gaweanPool, cfg.AdminErrorLogPath)
-		// Fail closed: without SMTP the link service gets no mailer (never the
-		// logging NoopMailer, which would print verification codes).
-		var linkMailer mail.Mailer
-		if cfg.SMTPPassword != "" {
-			linkMailer = mailer
-		} else {
-			slog.Warn("SMTP_PASSWORD not set — WhatsApp number registration is disabled (503)")
-		}
-		linkService := whatsapp.NewLinkService(whatsapp.NewPostgresLinkStore(pool), userStore, workspaceService, ledgerService, linkMailer, time.Now)
 		whatsappAdmin = admin.NewWhatsAppHandler(admin.WhatsAppDeps{
 			Links: linkService, Users: userStore, Workspaces: workspaceService, Accounts: ledgerService, Usage: adminService,
 		})
@@ -195,9 +198,50 @@ func run() error {
 		slog.Warn("ADMIN_USER/ADMIN_PASSWORD not set — the /admin dashboard is disabled")
 	}
 
+	// Background jobs run on ctx and are waited for on shutdown.
+	var background sync.WaitGroup
 	var whatsappWebhook http.Handler
 	if cfg.WhatsAppEnabled() {
-		whatsappWebhook = whatsapp.WebhookHandler(whatsapp.NewPostgresInboundStore(pool), cfg.KirimdevWebhookSecrets, time.Now)
+		inbound := whatsapp.NewPostgresInboundStore(pool)
+		whatsappWebhook = whatsapp.WebhookHandler(inbound, cfg.KirimdevWebhookSecrets, time.Now)
+		kirimdev := whatsapp.NewKirimdevClient(cfg.KirimdevAPIKey, cfg.KirimdevPhoneNumberID, &http.Client{Timeout: 30 * time.Second})
+
+		// Text chain: Workers AI text model first when configured, Gemini as
+		// fallback. Both chains report the serving provider for ai_usage.
+		textProviders := []ai.Chat{gemini}
+		if cfg.WorkersAIAccountID != "" {
+			workersText := ai.NewOpenAICompatible("workers-ai-text", "https://api.cloudflare.com/client/v4/accounts/"+cfg.WorkersAIAccountID+"/ai/v1", cfg.WorkersAIAPIToken, cfg.WorkersAITextModel, nil)
+			textProviders = []ai.Chat{workersText, gemini}
+		}
+		var waPhotos whatsapp.PhotoSaver = photoStorageDisabled{}
+		if photoStore != nil {
+			waPhotos = receiptPhotoSaver{photoStore}
+		}
+		engine := whatsapp.NewEngine(
+			whatsapp.RecordProvider(ai.NewChain(textProviders...)),
+			whatsapp.NewPostgresSessionStore(pool),
+			ledgerService,
+			receipts.NewAIScanner(whatsapp.RecordProvider(visionChain)),
+			waPhotos,
+			kirimdev,
+			cfg.WAAutopostMinConfidence,
+			time.Now,
+		)
+		worker := whatsapp.NewWorker(inbound, linkService, userStore, engine, kirimdev,
+			whatsapp.NewPostgresUsageStore(pool), cfg.WADailyTextLimit, cfg.WADailyPhotoLimit, time.Now)
+		background.Add(1)
+		go func() {
+			defer background.Done()
+			worker.Run(ctx)
+		}()
+		slog.Info("whatsapp worker started")
+	}
+	if photoStore != nil {
+		background.Add(1)
+		go func() {
+			defer background.Done()
+			sweepReceiptPhotos(ctx, photoStore)
+		}()
 	}
 
 	srv := server.New(cfg.Port, server.Deps{
@@ -224,15 +268,62 @@ func run() error {
 		}
 	}()
 
+	var serveErr error
 	select {
 	case <-ctx.Done():
 		slog.Info("shutdown signal received")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return srv.Shutdown(shutdownCtx)
-	case err := <-errCh:
-		return err
+	case serveErr = <-errCh:
 	}
+	// Stop the background jobs (also when serving failed) and let in-flight
+	// work finish or cancel before the HTTP server and the pool go away.
+	stop()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	waitBackground(shutdownCtx, &background)
+	if serveErr != nil {
+		return serveErr
+	}
+	return srv.Shutdown(shutdownCtx)
+}
+
+// waitBackground waits for wg until ctx ends.
+func waitBackground(ctx context.Context, wg *sync.WaitGroup) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		slog.Warn("background jobs did not stop before the shutdown deadline")
+	}
+}
+
+// sweepReceiptPhotos runs receiptstore Sweep every 10 minutes until ctx is
+// done. Errors are logged; the next tick retries.
+func sweepReceiptPhotos(ctx context.Context, photos *receiptstore.Service) {
+	tick := time.NewTicker(10 * time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if _, err := photos.Sweep(ctx); err != nil && ctx.Err() == nil {
+				slog.Error("receipt photo sweep failed", "error", err)
+			}
+		}
+	}
+}
+
+// photoStorageDisabled stands in for receipt storage when R2 is not
+// configured: the engine answers a WhatsApp photo with its "try again
+// later" reply instead of failing the message.
+type photoStorageDisabled struct{}
+
+func (photoStorageDisabled) Save(context.Context, string, string, string, []byte) (string, error) {
+	return "", errors.New("receipt photo storage is not configured")
 }
 
 // receiptURLAdapter lets the ledger depend on its own ReceiptURLs interface
