@@ -14,6 +14,10 @@ internal/ledger/     Accounts, categories, transactions: CRUD + ownership rules,
                       running balance, category-kind/direction matching, soft-delete
 internal/receipts/   AI receipt scanning: chat-completions call -> draft (never
                       saves a transaction itself), per-user daily rate limit
+internal/ai/         Provider chain (Workers AI text/vision, Gemini fallback)
+internal/whatsapp/   KirimDev webhook, inbound queue, conversation engine, worker,
+                      limits, number links (feature off without KIRIMDEV_API_KEY)
+internal/receiptstore/ Receipt photos in private Cloudflare R2 + sweep
 internal/reports/    Read-only aggregates over the ledger: monthly summary,
                       category breakdown, month-over-month trend
 migrations/          *.up.sql applied in filename order; *.down.sql kept for a
@@ -125,6 +129,28 @@ low for a reasoning model's hidden "thinking" tokens (1500 → 6000,
 connection (60s now, `internal/server.New`). Full details, including the
 exact failed/working request-response pairs, are in
 `docs/adr/0002-ai-receipt-scanning.md`.
+
+## WhatsApp channel and receipt photos
+
+Design and decisions: `docs/adr/0003-whatsapp-channel.md`; ops steps:
+`docs/ops/production-deployment.md` ("WhatsApp channel").
+
+- `POST /webhooks/kirimdev` (public; HMAC-signed, `X-Kirim-Signature`,
+  300 s window; only `message.received`). Queues the message and returns
+  2xx; a background worker does the AI and ledger work. Route is not
+  registered (404) when `KIRIMDEV_API_KEY` is empty; a partial KirimDev
+  config fails startup.
+- Admin registers numbers at `/admin/whatsapp` (Basic Auth); the user
+  verifies with an emailed code.
+- `GET /workspaces/{id}/transactions/{id}/receipt` returns a 5-minute
+  presigned URL for the stored photo (404 when R2 is not configured or the
+  transaction has no photo). `POST /receipts/scan` also stores the photo when
+  given a `workspaceId`.
+- Config: `KIRIMDEV_*`, `WORKERS_AI_*`, `R2_*`, `WA_AUTOPOST_MIN_CONFIDENCE`
+  (0.8), `WA_DAILY_TEXT_LIMIT` (50), `WA_DAILY_PHOTO_LIMIT` (10); see
+  `../env.example`. All secrets come from env only.
+- Photo sweep: in-process, every 10 minutes (`cmd/api/main.go`).
+- Clean shutdown needs about 64 s; compose sets `stop_grace_period: 70s`.
 
 ## Reports (Phase 5)
 

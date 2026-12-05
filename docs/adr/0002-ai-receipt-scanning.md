@@ -2,6 +2,17 @@
 
 ## Status
 
+> **Amended by [ADR 0003](0003-whatsapp-channel.md) (WhatsApp channel).**
+> Two statements below changed: (1) "Photo retention" - receipt photos are
+> now stored in a private Cloudflare R2 bucket and are viewable from the
+> transaction (deleted with the transaction; unattached photos are deleted
+> after 24 h); (2) "never auto-post" - still true for the in-app flow, but a
+> clear WhatsApp *text* message at or above the confidence threshold is
+> posted immediately (with "batal" to undo), while photos and uncertain
+> results still need an explicit "ya". The provider history below is
+> unchanged and still accurate; the scan now runs through the `internal/ai`
+> provider chain (Workers AI first, Gemini as fallback).
+
 Implemented in Phase 4 (`backend/internal/receipts`). **Live-verified working
 2026-09-13**, end to end, through the real app: register → `/receipts/scan`
 with a real (synthetic but genuine) receipt photo → correct merchant, date,
@@ -68,7 +79,7 @@ deprecated mid-testing-session (Google's own error pointed the way to the
 replacement), so version pinning is a demonstrated, not hypothetical,
 maintenance burden for this integration.
 
-- **Photo retention**: the original photo is **never persisted server-side**.
+- **Photo retention (superseded by ADR 0003, kept for history)**: the original photo was **never persisted server-side**.
   It is held in memory for exactly one API call and discarded once the draft
   is returned; only a metadata-only audit row (`user_id`, `status`,
   `error_code`, `created_at` — never the merchant/total/line items) is kept,
@@ -76,6 +87,10 @@ maintenance burden for this integration.
   mobile app still holds its own local copy of the photo for the "compare
   against the original" review UX — the backend never needs to store or
   return it for that.
+  **Current behavior:** when the scan request carries a `workspaceId`, the
+  photo is stored in private R2 and `receiptPhotoId` is returned in the draft;
+  it is kept only if the saved transaction references it (otherwise deleted
+  after 24 h). Retention numbers are in ADR 0003.
 
 **Extraction convention**: rather than the API's tool/function-calling
 feature, the model is asked (via a system prompt) to reply with a plain JSON
@@ -96,8 +111,9 @@ The feature: a user photographs a paper receipt; the app sends it to an AI
 model; the model extracts merchant, date, total, and (where legible) line
 items; the app shows this as a **draft** transaction; the user edits anything
 wrong and confirms; only then is it saved as a real transaction. This must
-never auto-post — a misread total or currency must not silently become a
-ledger entry.
+never auto-post from the app — a misread total or currency must not silently
+become a ledger entry. (ADR 0003 allows auto-posting only for clear WhatsApp
+text above a confidence threshold, never for photos.)
 
 ## Decision
 

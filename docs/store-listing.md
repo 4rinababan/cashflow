@@ -41,8 +41,10 @@ FITUR UTAMA
 PRIVASI
 Secara baku data kamu bersifat pribadi. Kamu yang memutuskan kalau mau
 berbagi workspace dengan orang lain — dan itu pun cuma untuk workspace yang
-kamu pilih bagikan, bukan seluruh datamu. Foto struk hanya diproses sesaat
-untuk membaca isinya lalu tidak disimpan di server. Baca kebijakan privasi
+kamu pilih bagikan, bukan seluruh datamu. Foto struk disimpan di penyimpanan
+privat agar bisa kamu lihat lagi dari transaksinya, dan terhapus bersama
+transaksi atau akunmu; foto yang tidak kamu simpan dihapus otomatis dalam 24
+jam. Baca kebijakan privasi
 lengkap kami di dalam aplikasi.
 
 Cashflow dibuat untuk siapa saja yang ingin lebih paham ke mana uangnya
@@ -88,8 +90,15 @@ stored, tied to a workspace — private by default (one user, one workspace,
 auto-created at signup), visible to other users only if the account's owner
 explicitly invites them into a shared workspace (Phase 9); never sold, and
 never shared with anyone outside a workspace the user chose to join. Receipt
-photos are sent to a third-party AI provider (Google Gemini) for one-time
-processing and never stored. In-app self-service account deletion exists
+photos (scanned in the app or sent over WhatsApp) are **collected and stored**
+in a private Cloudflare R2 bucket, tied to the workspace; they are sent to
+third-party AI processors (Cloudflare Workers AI, with Google Gemini as
+fallback) for processing, and are deletable: deleting the transaction deletes
+its photo, deleting the account or a solely-owned workspace removes them, and
+photos never attached to a transaction are deleted after 24 h. If the user
+registers a WhatsApp number, the phone number and message content are
+processed via KirimDev and Meta (chat text kept about 30 minutes, message
+metadata 30 days). In-app self-service account deletion exists
 (`DELETE /auth/me`, see `docs/business-rules.md` and the More screen) and
 takes effect immediately — deleting a solely-owned workspace with it, while
 leaving a shared workspace intact for its other members.

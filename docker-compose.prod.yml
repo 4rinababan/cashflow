@@ -31,6 +31,9 @@ services:
           memory: 512M
 
   api:
+    # Clean WhatsApp worker stop needs ~64 s (cmd/api/main.go); default 10 s
+    # would SIGKILL a message mid-processing.
+    stop_grace_period: 70s
     ports: !reset []
     volumes:
       - ${HOME}/cashflow-monitor:/data/monitor:ro

@@ -152,6 +152,60 @@ recreated by `deploy-vps.sh` — it was set up once by hand and survives
 every `git reset --hard` deploy untouched (it's git-ignored, so a hard
 reset never touches it).
 
+## WhatsApp channel (KirimDev, Workers AI, R2)
+
+Design: `docs/adr/0003-whatsapp-channel.md`. The feature is off until all
+KirimDev values are set in `~/cashflow/.env` (never committed; placeholders
+in `env.example`). Not yet live-verified; follow these steps and run the
+smoke test at the end.
+
+1. **R2 bucket.** In the Cloudflare dashboard create a bucket (e.g.
+   `cashflow-receipts`), keep it **private** (no public access, no custom
+   public domain). Create an R2 API token scoped to that bucket only
+   (Object Read & Write). Put `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`,
+   `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` in `.env`. All four must be set or R2
+   stays off (photo flow then replies "coba lagi nanti"; the receipt-view
+   route answers 404).
+2. **Workers AI.** Create an API token with Workers AI permission only; set
+   `WORKERS_AI_ACCOUNT_ID` and `WORKERS_AI_API_TOKEN`. Accept the Meta
+   Llama 3.2 license **once per Cloudflare account** by sending the prompt
+   `agree` to `@cf/meta/llama-3.2-11b-vision-instruct` (see ADR 0003), or
+   vision silently falls back to Gemini. The free quota (10,000 neurons/day)
+   is account-wide.
+3. **KirimDev.** Set `KIRIMDEV_API_KEY`, `KIRIMDEV_PHONE_NUMBER_ID` and
+   `KIRIMDEV_WEBHOOK_SECRET` (a partial set makes the API refuse to start).
+4. **Webhook subscription.** In KirimDev create a subscription for the event
+   `message.received` with URL `https://api.laburaku.com/webhooks/kirimdev`
+   (the route is public; it is authenticated by the `X-Kirim-Signature`
+   HMAC, 300 s window). The Caddy route already proxies the whole API host.
+   Copy the subscription's signing secret into `KIRIMDEV_WEBHOOK_SECRET`.
+5. **Secret rotation.** Put old and new secret in
+   `KIRIMDEV_WEBHOOK_SECRET` comma-separated (`new,old`), redeploy/restart
+   the API, switch the secret in KirimDev, confirm deliveries return 2xx,
+   then remove the old one and restart again. Rotate `KIRIMDEV_API_KEY` /
+   Workers AI / R2 keys by replacing the value and restarting.
+6. **Register a number.** Open `/admin/whatsapp` (Basic Auth), enter the
+   number (placeholder format `+6281200000000`), pick the user, workspace and
+   default account; the user gets an emailed 6-digit code (valid 24 h) and
+   sends `DAFTAR <code>` from that WhatsApp number. SMTP must be configured
+   or link creation fails closed.
+7. **Photo sweep.** Nothing to schedule: the API runs it in-process every
+   10 minutes (deletes tombstoned R2 objects and unconfirmed photos older
+   than 24 h). Look for `receipt photo sweep failed` in the API logs.
+8. **Stop grace period.** `docker-compose.yml` and `docker-compose.prod.yml`
+   set `stop_grace_period: 70s` on the `api` service. A clean stop needs
+   about 64 s: WhatsApp worker finish budget 44 s, + 10 s waiting for
+   background goroutines, + 10 s `srv.Shutdown`. Docker's default 10 s would
+   SIGKILL the API mid-message (the message is retried, but a clean stop is
+   better). Deploys therefore may take up to ~70 s to restart the API when a
+   message is in flight.
+9. **Smoke test (pending).** Send a text ("kopi 54500") and a receipt photo
+   from a registered number; confirm the replies, the transaction, the
+   stored photo (via `GET /workspaces/{id}/transactions/{id}/receipt`), and
+   that deleting the transaction removes the photo. Also check whether
+   KirimDev re-signs retries with a fresh `t` (retries older than 300 s get
+   401 otherwise).
+
 ## Verified working
 
 `https://api.laburaku.com/healthz` and `/readyz` both 200 with a real

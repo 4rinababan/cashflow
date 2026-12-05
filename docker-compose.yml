@@ -21,6 +21,8 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
+    # Clean WhatsApp worker stop needs ~64 s (see cmd/api/main.go).
+    stop_grace_period: 70s
     depends_on:
       postgres:
         condition: service_healthy
@@ -44,6 +46,21 @@ services:
       ADMIN_USER: ${ADMIN_USER:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       GAWEAN_DATABASE_URL: ${GAWEAN_DATABASE_URL:-}
+      KIRIMDEV_API_KEY: ${KIRIMDEV_API_KEY:-}
+      KIRIMDEV_PHONE_NUMBER_ID: ${KIRIMDEV_PHONE_NUMBER_ID:-}
+      KIRIMDEV_WEBHOOK_SECRET: ${KIRIMDEV_WEBHOOK_SECRET:-}
+      WORKERS_AI_ACCOUNT_ID: ${WORKERS_AI_ACCOUNT_ID:-}
+      WORKERS_AI_API_TOKEN: ${WORKERS_AI_API_TOKEN:-}
+      WORKERS_AI_TEXT_MODEL: ${WORKERS_AI_TEXT_MODEL:-@cf/meta/llama-3.3-70b-instruct-fp8-fast}
+      WORKERS_AI_VISION_MODEL: ${WORKERS_AI_VISION_MODEL:-@cf/meta/llama-3.2-11b-vision-instruct}
+      WORKERS_AI_VISION_ENDPOINT: ${WORKERS_AI_VISION_ENDPOINT:-}
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_BUCKET: ${R2_BUCKET:-}
+      WA_AUTOPOST_MIN_CONFIDENCE: ${WA_AUTOPOST_MIN_CONFIDENCE:-0.8}
+      WA_DAILY_TEXT_LIMIT: ${WA_DAILY_TEXT_LIMIT:-50}
+      WA_DAILY_PHOTO_LIMIT: ${WA_DAILY_PHOTO_LIMIT:-10}
       ADMIN_ERROR_LOG_PATH: ${ADMIN_ERROR_LOG_PATH:-/data/monitor/error-log.jsonl}
     ports:
       - "${PORT:-8080}:8080"

@@ -1,7 +1,7 @@
 # Kebijakan Privasi Cashflow
 
 **Berlaku sejak:** [ISI TANGGAL SAAT DIPUBLIKASIKAN]
-**Terakhir diperbarui:** 13 September 2026
+**Terakhir diperbarui:** 5 Desember 2026
 
 > **Catatan untuk pengembang, hapus sebelum publish:** Dokumen ini adalah
 > draf yang mendeskripsikan bagaimana aplikasi *dirancang* untuk menangani
@@ -34,7 +34,8 @@ di: **ari.decentindonesia@gmail.com**
 | Kata sandi | Disimpan sebagai hash (bcrypt) — kami sendiri tidak pernah bisa melihat kata sandi asli Anda | Wajib |
 | Nama tampilan | Ditampilkan di aplikasi (termasuk ke anggota workspace lain yang sama dengan Anda) | Wajib |
 | Data akun/kategori/transaksi yang Anda catat | Inti fungsi aplikasi: menghitung saldo dan laporan workspace Anda | Wajib (untuk memakai fitur pencatatan) |
-| Foto struk (jika Anda memakai fitur pindai struk AI) | Diproses untuk membaca merchant/tanggal/total secara otomatis | Opsional — Anda bisa selalu mencatat transaksi secara manual |
+| Foto struk (jika Anda memakai fitur pindai struk AI atau mengirimnya lewat WhatsApp) | Diproses untuk membaca merchant/tanggal/total secara otomatis, dan disimpan agar bisa dilihat kembali dari transaksinya (lihat §3 dan §7) | Opsional — Anda bisa selalu mencatat transaksi secara manual |
+| Nomor WhatsApp dan isi pesan WhatsApp (hanya jika nomor Anda didaftarkan untuk fitur catat lewat WhatsApp) | Mengenali pengirim, membaca pesan/foto struk Anda, dan membalas | Opsional — fitur ini hanya aktif setelah nomor Anda didaftarkan dan diverifikasi lewat email akun Anda |
 | Email penerima undangan workspace (jika Anda mengundang seseorang) | Mengirim tautan undangan bergabung ke workspace Anda | Opsional — hanya jika Anda memilih memakai fitur berbagi workspace |
 
 Kami **tidak** mengumpulkan lokasi GPS, kontak, kamera/mikrofon di luar saat
@@ -63,22 +64,38 @@ perangkat Anda.
   membaca isi struk. Hasilnya berupa **draf** yang harus Anda tinjau dan
   konfirmasi sendiri sebelum tersimpan sebagai transaksi — sistem kami tidak
   pernah menyimpan transaksi secara otomatis tanpa persetujuan Anda.
-- **Foto struk itu sendiri tidak kami simpan di server kami.** Foto hanya
-  diproses sesaat untuk satu kali panggilan ke layanan AI, lalu dibuang dari
-  memori server. Yang kami simpan hanyalah catatan teknis minim (waktu, status
-  berhasil/gagal) untuk mencegah penyalahgunaan kuota harian — catatan ini
-  **tidak berisi isi struk Anda** (bukan nama toko, bukan nominal, apa pun),
-  dan bersifat pribadi per pengguna (tidak dibagikan ke anggota workspace
-  lain, berbeda dari data akun/kategori/transaksi di atas).
+- **Foto struk disimpan.** Foto struk yang Anda pindai di aplikasi (jika
+  aplikasi mengirimnya bersama workspace Anda) atau kirim lewat WhatsApp
+  disimpan di penyimpanan privat Cloudflare R2 (bukan tautan publik) agar
+  bisa dibuka kembali dari transaksi terkait. Foto yang **tidak** jadi
+  dilampirkan ke transaksi (mis. Anda tidak mengonfirmasi) dihapus otomatis
+  dalam 24 jam. Foto dihapus bersama transaksinya saat transaksi itu Anda
+  hapus, dan bersama workspace atau akun Anda saat itu dihapus (§6).
+  Foto hanya bisa dibuka oleh anggota workspace pemilik transaksi, melalui
+  tautan sementara yang berlaku 5 menit.
+- Selain foto, kami menyimpan catatan teknis minim tentang pemakaian fitur AI
+  (waktu, jenis, penyedia, status berhasil/gagal) untuk menegakkan batas
+  harian dan mencegah penyalahgunaan. Catatan ini **tidak berisi isi struk
+  atau isi pesan Anda**, dan bersifat pribadi per pengguna.
+- **Catat lewat WhatsApp (opsional):** jika nomor Anda didaftarkan, pesan teks
+  dan foto yang Anda kirim ke nomor bot kami dibaca oleh AI untuk dicatat
+  sebagai transaksi di workspace yang terhubung. Pesan teks yang jelas dicatat
+  langsung (Anda bisa membatalkannya dengan "batal"); foto struk atau hasil
+  yang kurang yakin hanya dicatat setelah Anda membalas "ya".
 
 ## 4. Berbagi data dengan pihak ketiga
 
-- **Layanan AI untuk pindai struk**: saat ini kami menggunakan Google Gemini
-  untuk memproses foto struk yang Anda kirim melalui fitur pindai. Penyedia
-  ini dapat berubah sewaktu-waktu seiring pengembangan aplikasi; kami akan
-  memperbarui bagian ini jika terjadi perubahan penyedia. Hanya foto struk
-  yang Anda pilih untuk dipindai yang dikirim — bukan data transaksi lain
-  Anda.
+- **Layanan AI**: untuk membaca foto struk dan pesan WhatsApp Anda, kami
+  menggunakan **Cloudflare Workers AI** sebagai penyedia utama dan
+  **Google Gemini** sebagai cadangan jika yang utama tidak tersedia.
+  Penyedia ini dapat berubah sewaktu-waktu; kami akan memperbarui bagian ini
+  jika terjadi perubahan. Yang dikirim hanya foto struk atau teks pesan yang
+  Anda sendiri kirim untuk diproses — bukan data transaksi lain Anda.
+- **Penyimpanan foto struk**: **Cloudflare R2** (penyimpanan objek privat).
+- **WhatsApp**: pesan WhatsApp Anda diteruskan melalui **KirimDev** (penyedia
+  API WhatsApp Business) dan jaringan **Meta/WhatsApp**, yang memiliki
+  kebijakan privasinya sendiri. Kami hanya menerima pesan yang Anda kirim ke
+  nomor bot kami.
 - **Layanan email**: jika Anda mengundang seseorang ke workspace Anda,
   alamat email yang Anda masukkan dikirimi email undangan melalui penyedia
   layanan email kami.
@@ -97,7 +114,8 @@ perangkat Anda.
 - Tautan undangan workspace juga disimpan di server hanya dalam bentuk hash,
   bukan tautan aslinya — pola yang sama seperti token refresh di atas.
 - Data disimpan di basis data PostgreSQL yang berjalan di server produksi
-  kami sendiri.
+  kami sendiri. Foto struk disimpan terpisah di Cloudflare R2 (bucket privat,
+  tanpa akses publik).
 - Kami menerapkan enkripsi dalam transit (HTTPS, dengan sertifikat yang
   diperbarui otomatis) untuk semua komunikasi antara aplikasi dan server
   kami.
@@ -107,6 +125,7 @@ perangkat Anda.
 - **Melihat dan mengubah**: semua data yang Anda catat (akun, kategori,
   transaksi) dapat Anda lihat, ubah, atau hapus sendiri langsung dari
   aplikasi.
+- **Menghapus foto struk**: menghapus transaksi menghapus foto struknya juga.
 - **Menghapus akun dan seluruh data Anda**: tersedia langsung di dalam
   aplikasi (menu Lainnya → Zona Berbahaya → Hapus Akun Saya, dengan
   konfirmasi mengetik "DELETE") — penghapusan terjadi **seketika**, bukan
@@ -131,8 +150,14 @@ perangkat Anda.
   datanya kapan saja.
 - Cadangan (*backup*) basis data disimpan di server kami selama maksimal 30
   hari untuk keperluan pemulihan bencana, lalu dihapus otomatis.
-- Catatan teknis pemakaian fitur pindai struk (§3) disimpan untuk keperluan
-  pencegahan penyalahgunaan dan dihapus [ISI: kebijakan retensi log, mis.
+- Foto struk disimpan sampai transaksi terkait, workspace, atau akun Anda
+  dihapus. Foto yang tidak dilampirkan ke transaksi dihapus dalam 24 jam.
+- Pesan WhatsApp: riwayat percakapan yang dipakai untuk memahami balasan
+  lanjutan disimpan sekitar 30 menit; isi teks pesan masuk dihapus segera
+  setelah selesai diproses; catatan metadata pesan (tanpa isi) dihapus
+  setelah 30 hari. Kode verifikasi nomor berlaku 24 jam.
+- Catatan teknis pemakaian fitur AI (§3) disimpan untuk keperluan pencegahan
+  penyalahgunaan dan dihapus [ISI: kebijakan retensi log, mis.
   "setelah 90 hari" — belum ditentukan].
 
 ## 8. Anak-anak

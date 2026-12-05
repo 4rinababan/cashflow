@@ -51,11 +51,36 @@ file should be corrected.
 
 ## AI-drafted transactions
 
+- (WhatsApp entries follow their own posting policy below.)
 - A draft from receipt scanning is never saved as a real transaction until the
   user confirms it in the app (see ADR 0002). The draft is not a database row
   in the transactions table until confirmed.
 - The app must show the AI's confidence / let the user see the original photo
   next to the extracted fields, so a bad read is easy to catch before saving.
+- Receipt photos are now stored (private R2) and viewable from the
+  transaction; see ADR 0003. (Receipt viewing in the mobile app is not built
+  yet; the backend endpoint exists.)
+
+## WhatsApp entries
+
+Decision record: `docs/adr/0003-whatsapp-channel.md`.
+
+- A WhatsApp number is linked by an admin to one user, one workspace and one
+  default account; the user verifies it with an emailed code
+  (`DAFTAR <code>`). A message is only ever recorded in the linked workspace.
+- Posting policy: a **clear text message** (amount, direction and date
+  resolved, confidence at least 0.8) is posted immediately; the reply says
+  what was recorded and that "batal" undoes it (only the transaction just
+  created, within 15 minutes). A **receipt photo**, or any uncertain result,
+  is posted only after the user answers "ya". Up to 5 items per message.
+- Every transaction has a `source`: `app` (default) or `whatsapp`.
+- Limits per user per day: 50 text and 10 photo messages. Only successful AI
+  calls count; ya/tidak/batal shortcuts and DAFTAR do not. Window and cap
+  values: conversation session 30 minutes, amount at most Rp 1.000.000.000,
+  date not in the future and not older than 366 days (Asia/Jakarta).
+- Receipt photos (WhatsApp and app scans) are stored privately; deleting the
+  transaction deletes its photo; photos never attached are deleted after
+  24 h.
 
 ## Currency
 
