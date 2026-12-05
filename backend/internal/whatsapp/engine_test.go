@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -11,24 +12,35 @@ import (
 
 	"cashflow-backend/internal/ai"
 	"cashflow-backend/internal/ledger"
+	"cashflow-backend/internal/receipts"
+	"cashflow-backend/internal/receiptstore"
 )
 
 var engineNow = time.Date(2026, 12, 4, 3, 0, 0, 0, time.UTC) // Jumat 10:00 WIB
 
 type harness struct {
-	e     *Engine
-	chat  *fakeChat
-	led   *fakeLedger
-	store *memorySessionStore
-	now   time.Time
-	link  Link
-	seq   int
+	e       *Engine
+	chat    *fakeChat
+	led     *fakeLedger
+	store   *memorySessionStore
+	scanner *fakeScanner
+	photos  *fakePhotoSaver
+	media   *fakeMedia
+	waits   []time.Duration
+	now     time.Time
+	link    Link
+	seq     int
 }
 
 func newHarness() *harness {
-	h := &harness{chat: &fakeChat{}, led: newFakeLedger(), store: newMemorySessionStore(), now: engineNow}
+	h := &harness{chat: &fakeChat{}, led: newFakeLedger(), store: newMemorySessionStore(), now: engineNow,
+		scanner: &fakeScanner{}, photos: &fakePhotoSaver{}, media: &fakeMedia{}}
 	h.link = Link{ID: "link-1", PhoneE164: "+6281200000000", UserID: "user-1", WorkspaceID: "ws-1", DefaultAccountID: "acc-kas", Status: StatusActive}
-	h.e = NewEngine(h.chat, h.store, h.led, 0.8, func() time.Time { return h.now })
+	h.e = NewEngine(h.chat, h.store, h.led, h.scanner, h.photos, h.media, 0.8, func() time.Time { return h.now })
+	h.e.wait = func(_ context.Context, d time.Duration) error {
+		h.waits = append(h.waits, d)
+		return nil
+	}
 	return h
 }
 
@@ -571,5 +583,346 @@ func TestHandleText_LowConfidenceModelCancelAsksForBatal(t *testing.T) {
 	reply := h.send(t, "hapus yang tadi kali ya", aiJSON("cancel_last", 0.5, ""))
 	if reply != "Ketik *batal* untuk membatalkan transaksi terakhir, Budi." || h.led.txs["tx-1"].DeletedAt != nil {
 		t.Fatalf("reply=%q deleted=%v", reply, h.led.txs["tx-1"].DeletedAt != nil)
+	}
+}
+
+// ----- receipt photos (HandleImage) -----
+
+// jpegBytes is a minimal JPEG header: enough for content sniffing.
+var jpegBytes = append([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}, make([]byte, 64)...)
+
+type fakeScanner struct {
+	draft receipts.Draft
+	err   error
+	calls int
+	mime  string
+}
+
+func (f *fakeScanner) Scan(_ context.Context, image []byte, mimeType string) (receipts.Draft, error) {
+	f.calls++
+	f.mime = mimeType
+	if f.err != nil {
+		return receipts.Draft{}, f.err
+	}
+	return f.draft, nil
+}
+
+type savedPhoto struct{ workspaceID, userID, source string }
+
+type fakePhotoSaver struct {
+	err   error
+	saved []savedPhoto
+}
+
+func (f *fakePhotoSaver) Save(_ context.Context, workspaceID, userID, source string, image []byte) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	f.saved = append(f.saved, savedPhoto{workspaceID, userID, source})
+	return fmt.Sprintf("photo-%d", len(f.saved)), nil
+}
+
+// fakeMedia returns errs in order (one per call), then data.
+type fakeMedia struct {
+	data     []byte
+	errs     []error
+	calls    int
+	maxBytes int64
+}
+
+func (f *fakeMedia) DownloadMedia(_ context.Context, wamid string, maxBytes int64) ([]byte, error) {
+	f.calls++
+	f.maxBytes = maxBytes
+	if len(f.errs) > 0 {
+		err := f.errs[0]
+		f.errs = f.errs[1:]
+		return nil, err
+	}
+	return f.data, nil
+}
+
+func kopiDraft(conf float64) receipts.Draft {
+	d := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
+	return receipts.Draft{Merchant: "Kopi Kenangan", OccurredAt: &d, Currency: "IDR", TotalMinor: 5450000, CategoryGuess: "Food", Confidence: conf}
+}
+
+func (h *harness) image(t *testing.T, wamid, caption string, aiReplies ...string) string {
+	t.Helper()
+	h.chat.replies = append(h.chat.replies, aiReplies...)
+	reply, err := h.e.HandleImage(context.Background(), h.link, "Budi", InboundMessage{WAMID: wamid, FromPhone: h.link.PhoneE164, Kind: KindImage, MediaRef: "media-1", Caption: caption, ReceivedAt: h.now})
+	if err != nil {
+		t.Fatalf("HandleImage: %v", err)
+	}
+	return reply
+}
+
+func photoHarness(d receipts.Draft) *harness {
+	h := newHarness()
+	h.media.data = jpegBytes
+	h.scanner.draft = d
+	return h
+}
+
+func TestHandleImage_AlwaysAsksConfirm(t *testing.T) {
+	h := photoHarness(kopiDraft(0.99))
+	reply := h.image(t, "wamid.photo", "")
+
+	want := "Struk *Kopi Kenangan* terbaca:\n- Pengeluaran Food Rp54.500, 17 Nov 2026, akun Kas.\nSimpan? (ya/tidak)"
+	if reply != want {
+		t.Fatalf("reply = %q, want %q", reply, want)
+	}
+	if len(h.led.inserted) != 0 {
+		t.Fatalf("photo auto-posted (%d creates)", len(h.led.inserted))
+	}
+	if len(h.chat.reqs) != 0 {
+		t.Fatalf("text model called without a caption")
+	}
+	if h.media.maxBytes != receiptstore.MaxImageBytes {
+		t.Fatalf("download cap = %d", h.media.maxBytes)
+	}
+	if len(h.photos.saved) != 1 || h.photos.saved[0] != (savedPhoto{"ws-1", "user-1", "whatsapp"}) {
+		t.Fatalf("saved = %+v", h.photos.saved)
+	}
+	if h.scanner.mime != "image/jpeg" {
+		t.Fatalf("scan mime = %q", h.scanner.mime)
+	}
+	p := h.session(t).Pending
+	if p == nil || !p.FromPhoto || !p.NeedsConfirm || p.SourceWAMID != "wamid.photo" || len(p.Items) != 1 {
+		t.Fatalf("pending = %+v", p)
+	}
+	if it := p.Items[0]; it.ReceiptPhotoID != "photo-1" || it.AmountMinor != 5450000 || it.Direction != ledger.DirectionExpense || it.Category != "Food" || it.Account != "Kas" || it.OccurredOn != "2026-11-17" {
+		t.Fatalf("item = %+v", it)
+	}
+}
+
+func TestHandleImage_YaPostsWithPhotoAttached(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	h.image(t, "wamid.photo", "")
+	reply := h.sendAs(t, "wamid.ya", "ya")
+
+	if len(h.led.inserted) != 1 {
+		t.Fatalf("creates = %d", len(h.led.inserted))
+	}
+	in := h.led.inserted[0]
+	if in.ReceiptPhotoID != "photo-1" || in.AmountMinor != 5450000 || in.CategoryID != "cat-food" || in.AccountID != "acc-kas" ||
+		in.Source != ledger.SourceWhatsApp || in.Note != "Kopi Kenangan" || in.IdempotencyKey != IdempotencyKey("wamid.photo", 0) {
+		t.Fatalf("create input = %+v", in)
+	}
+	if got := jakartaDate(t, in.OccurredAt); got != "2026-11-17" {
+		t.Fatalf("occurred = %s", got)
+	}
+	if !strings.HasPrefix(reply, "✅ Tercatat, Budi:") {
+		t.Fatalf("reply = %q", reply)
+	}
+	if s := h.session(t); s.Pending != nil || len(s.LastTxIDs) != 1 {
+		t.Fatalf("session = %+v", s)
+	}
+}
+
+func TestHandleImage_ScanFailureRepliesUnreadable(t *testing.T) {
+	h := photoHarness(receipts.Draft{})
+	h.scanner.err = receipts.ErrScanFailed
+	reply := h.image(t, "wamid.photo", "")
+
+	if reply != "Struknya kurang terbaca, Budi. Ketik saja, misal: *beli kopi 54500 kemarin*." {
+		t.Fatalf("reply = %q", reply)
+	}
+	if len(h.photos.saved) != 1 {
+		t.Fatalf("photo should be stored before the scan (left for the sweep)")
+	}
+	if s := h.session(t); s.Pending != nil {
+		t.Fatalf("pending = %+v", s.Pending)
+	}
+}
+
+func TestHandleImage_NotAnImage(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	h.media.data = []byte("%PDF-1.4 not a photo")
+	reply := h.image(t, "wamid.photo", "")
+
+	if reply != "Kirim foto struk (JPG/PNG) ya, Budi." {
+		t.Fatalf("reply = %q", reply)
+	}
+	if len(h.photos.saved) != 0 || h.scanner.calls != 0 {
+		t.Fatalf("saved=%d scans=%d", len(h.photos.saved), h.scanner.calls)
+	}
+}
+
+func TestHandleImage_CaptionSetsAccount(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	it := item("expense", nil, "", "", "")
+	it["account"] = "BCA"
+	reply := h.image(t, "wamid.photo", "pakai BCA", aiJSON("answer", 0.9, "", it))
+
+	if !strings.Contains(reply, "Pengeluaran Food Rp54.500, 17 Nov 2026, akun BCA.") {
+		t.Fatalf("reply = %q", reply)
+	}
+	if len(h.led.inserted) != 0 {
+		t.Fatalf("caption posted the photo")
+	}
+	last := h.chat.reqs[0].Messages[len(h.chat.reqs[0].Messages)-1]
+	if !strings.Contains(last.Text, "pakai BCA") || !strings.Contains(last.Text, "Draf tertunda") {
+		t.Fatalf("caption request = %q", last.Text)
+	}
+	h.send(t, "ya")
+	if len(h.led.inserted) != 1 || h.led.inserted[0].AccountID != "acc-bca" {
+		t.Fatalf("inserted = %+v", h.led.inserted)
+	}
+}
+
+func TestHandleImage_CaptionCannotChangeAmount(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	reply := h.image(t, "wamid.photo", "totalnya 99rb", aiJSON("create", 0.95, "", item("expense", 99000, "", "Food", "kopi")))
+
+	if !strings.Contains(reply, "Rp54.500") || strings.Contains(reply, "Rp99.000") {
+		t.Fatalf("reply = %q", reply)
+	}
+	if p := h.session(t).Pending; p == nil || p.Items[0].AmountMinor != 5450000 {
+		t.Fatalf("pending = %+v", p)
+	}
+	if len(h.led.inserted) != 0 {
+		t.Fatalf("caption posted the photo")
+	}
+}
+
+func TestHandleImage_CaptionConfirmOrCancelDoesNothing(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	h.send(t, "beli es 2000", aiJSON("create", 0.95, "", item("expense", 2000, "", "Food", "es")))
+	if len(h.led.inserted) != 1 {
+		t.Fatal("setup: text did not post")
+	}
+
+	reply := h.image(t, "wamid.photo", "ya", aiJSON("confirm", 0.99, "Siap!"))
+	if len(h.led.inserted) != 1 || !strings.HasPrefix(reply, "Struk *Kopi Kenangan* terbaca:") {
+		t.Fatalf("caption confirm acted: creates=%d reply=%q", len(h.led.inserted), reply)
+	}
+	reply = h.image(t, "wamid.photo2", "batal", aiJSON("cancel_last", 0.99, ""))
+	if h.led.txs["tx-1"].DeletedAt != nil || !strings.HasPrefix(reply, "Struk *Kopi Kenangan* terbaca:") {
+		t.Fatalf("caption cancel deleted: reply=%q", reply)
+	}
+	if p := h.session(t).Pending; p == nil || !p.FromPhoto {
+		t.Fatalf("pending = %+v", p)
+	}
+}
+
+func TestHandleImage_ModelConfirmNeedsLiteralYa(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	h.image(t, "wamid.photo", "")
+	reply := h.send(t, "sip lanjutkan", aiJSON("confirm", 0.99, ""))
+	if len(h.led.inserted) != 0 || !strings.HasPrefix(reply, "Struk *Kopi Kenangan* terbaca:") {
+		t.Fatalf("model confirm posted a photo: creates=%d reply=%q", len(h.led.inserted), reply)
+	}
+	h.send(t, "ya")
+	if len(h.led.inserted) != 1 {
+		t.Fatalf("literal ya did not post")
+	}
+}
+
+func TestHandleImage_IllegibleTotalAsksAmount(t *testing.T) {
+	d := kopiDraft(0.4)
+	d.TotalMinor, d.Merchant = 0, ""
+	h := photoHarness(d)
+	reply := h.image(t, "wamid.photo", "")
+	if reply != "Berapa totalnya, Budi?" {
+		t.Fatalf("reply = %q", reply)
+	}
+	p := h.session(t).Pending
+	if p == nil || !p.FromPhoto || !p.NeedsConfirm || len(p.Missing) != 1 || p.Missing[0] != "amount" {
+		t.Fatalf("pending = %+v", p)
+	}
+
+	reply = h.send(t, "54500", aiJSON("answer", 0.95, "", item("", 54500, "", "", "")))
+	if len(h.led.inserted) != 0 {
+		t.Fatalf("answer auto-posted a photo draft")
+	}
+	if !strings.HasPrefix(reply, "Struk terbaca:\n- Pengeluaran Food Rp54.500") || !strings.HasSuffix(reply, "Simpan? (ya/tidak)") {
+		t.Fatalf("reply = %q", reply)
+	}
+	if it := h.session(t).Pending.Items[0]; !it.AmountInText || it.ReceiptPhotoID != "photo-1" {
+		t.Fatalf("item = %+v", it)
+	}
+	h.send(t, "ya")
+	if len(h.led.inserted) != 1 || h.led.inserted[0].ReceiptPhotoID != "photo-1" || h.led.inserted[0].AmountMinor != 5450000 {
+		t.Fatalf("inserted = %+v", h.led.inserted)
+	}
+}
+
+func TestHandleImage_DownloadRetriesWhileNotReady(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	h.media.errs = []error{&StatusError{Code: 404}, &StatusError{Code: 404}}
+	reply := h.image(t, "wamid.photo", "")
+	if !strings.HasPrefix(reply, "Struk *Kopi Kenangan* terbaca:") || h.media.calls != 3 {
+		t.Fatalf("calls=%d reply=%q", h.media.calls, reply)
+	}
+	if len(h.waits) != 2 || h.waits[0] != 3*time.Second {
+		t.Fatalf("waits = %v", h.waits)
+	}
+}
+
+func TestHandleImage_DownloadGivesUpAfterThreeRetries(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	nf := &StatusError{Code: 404}
+	h.media.errs = []error{nf, nf, nf, nf, nf}
+	reply := h.image(t, "wamid.photo", "")
+	if reply != "Maaf Budi, foto belum bisa diproses. Coba lagi sebentar." {
+		t.Fatalf("reply = %q", reply)
+	}
+	if h.media.calls != 4 || len(h.waits) != 3 || len(h.photos.saved) != 0 {
+		t.Fatalf("calls=%d waits=%d saved=%d", h.media.calls, len(h.waits), len(h.photos.saved))
+	}
+}
+
+func TestHandleImage_DownloadOtherErrorNoRetry(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	h.media.errs = []error{&StatusError{Code: 401}}
+	reply := h.image(t, "wamid.photo", "")
+	if reply != "Maaf Budi, foto belum bisa diproses. Coba lagi sebentar." || h.media.calls != 1 || len(h.waits) != 0 {
+		t.Fatalf("calls=%d reply=%q", h.media.calls, reply)
+	}
+}
+
+func TestHandleImage_StorageDownSkipsScan(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	h.photos.err = errors.New("r2 down")
+	reply := h.image(t, "wamid.photo", "")
+	if reply != "Maaf Budi, foto belum bisa diproses. Coba lagi sebentar." || h.scanner.calls != 0 {
+		t.Fatalf("scans=%d reply=%q", h.scanner.calls, reply)
+	}
+}
+
+func TestHandleImage_NewPhotoReplacesPending(t *testing.T) {
+	h := photoHarness(kopiDraft(0.9))
+	h.image(t, "wamid.photo1", "")
+	d := kopiDraft(0.9)
+	d.Merchant, d.TotalMinor = "Warung Bu Sri", 2000000
+	h.scanner.draft = d
+	reply := h.image(t, "wamid.photo2", "")
+	if !strings.HasPrefix(reply, "Struk *Warung Bu Sri* terbaca:") {
+		t.Fatalf("reply = %q", reply)
+	}
+	h.send(t, "ya")
+	if len(h.led.inserted) != 1 || h.led.inserted[0].ReceiptPhotoID != "photo-2" || h.led.inserted[0].AmountMinor != 2000000 {
+		t.Fatalf("inserted = %+v", h.led.inserted)
+	}
+}
+
+func TestHandleText_YaMarksItsOwnWAMIDForFailedPostReply(t *testing.T) {
+	h := newHarness()
+	h.send(t, "beli es 2000", aiJSON("create", 0.5, "", item("expense", 2000, "", "Food", "es")))
+	s := h.session(t)
+	s.Pending.PostingWAMID = "wamid.stale"
+	if err := h.store.Save(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	h.led.failNote, h.led.failCount = "es", 100
+	if _, err := h.handle("wamid.ya", "ya"); err == nil {
+		t.Fatal("want post error")
+	}
+	if p := h.session(t).Pending; p == nil || p.PostingWAMID != "wamid.ya" {
+		t.Fatalf("pending = %+v", p)
+	}
+	reply, err := h.e.FailedPostReply(context.Background(), h.link, "Budi", "wamid.ya")
+	if err != nil || reply == "" {
+		t.Fatalf("failed-post reply = %q %v", reply, err)
 	}
 }

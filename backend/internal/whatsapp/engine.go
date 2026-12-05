@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"cashflow-backend/internal/ai"
 	"cashflow-backend/internal/ledger"
+	"cashflow-backend/internal/receipts"
+	"cashflow-backend/internal/receiptstore"
 )
 
 const (
@@ -27,6 +30,10 @@ const (
 	defaultMinConfidence = 0.8
 	intentMaxTokens      = 2000
 	intentTemperature    = 0.1
+	mediaRetries         = 3
+	mediaRetryWait       = 3 * time.Second
+	photoSource          = "whatsapp"
+	maxMerchantRunes     = 60
 )
 
 // Draft fields that can be missing, in the order they are asked about.
@@ -50,7 +57,19 @@ type Ledger interface {
 	DeleteTransaction(ctx context.Context, workspaceID, id string) error
 }
 
-// Engine turns WhatsApp text into ledger transactions. The model only
+// PhotoSaver stores a receipt image as an unattached photo and returns its
+// id. Main adapts receiptstore.Service to it.
+type PhotoSaver interface {
+	Save(ctx context.Context, workspaceID, userID, source string, image []byte) (string, error)
+}
+
+// MediaDownloader fetches the media of an inbound message, failing when it is
+// larger than maxBytes. *KirimdevClient satisfies it.
+type MediaDownloader interface {
+	DownloadMedia(ctx context.Context, wamid string, maxBytes int64) ([]byte, error)
+}
+
+// Engine turns WhatsApp text and receipt photos into ledger transactions. The model only
 // proposes an intent; every value it returns passes the deterministic guards
 // in this file before anything is posted, and IDs (workspace, user, account,
 // category) always come from the link and the workspace's own lists.
@@ -58,20 +77,40 @@ type Engine struct {
 	chat          ai.Chat
 	sessions      SessionStore
 	ledger        Ledger
+	scanner       receipts.Scanner
+	photos        PhotoSaver
+	media         MediaDownloader
 	minConfidence float64
 	now           func() time.Time
+	// wait pauses between media download attempts; replaced in tests.
+	wait func(ctx context.Context, d time.Duration) error
 }
 
 // NewEngine builds an Engine. minConfidence outside (0, 1] falls back to 0.8
 // so a bad config cannot make every model guess auto-post.
-func NewEngine(chat ai.Chat, sessions SessionStore, l Ledger, minConfidence float64, now func() time.Time) *Engine {
+func NewEngine(chat ai.Chat, sessions SessionStore, l Ledger, scanner receipts.Scanner, photos PhotoSaver, media MediaDownloader, minConfidence float64, now func() time.Time) *Engine {
 	if !(minConfidence > 0 && minConfidence <= 1) {
 		minConfidence = defaultMinConfidence
 	}
 	if now == nil {
 		now = time.Now
 	}
-	return &Engine{chat: chat, sessions: sessions, ledger: l, minConfidence: minConfidence, now: now}
+	return &Engine{
+		chat: chat, sessions: sessions, ledger: l, scanner: scanner, photos: photos, media: media,
+		minConfidence: minConfidence, now: now, wait: sleepCtx,
+	}
+}
+
+// sleepCtx waits for d or until ctx is done.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	tm := time.NewTimer(d)
+	defer tm.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-tm.C:
+		return nil
+	}
 }
 
 // IdempotencyKey derives the ledger idempotency key for item index of the
@@ -104,18 +143,64 @@ func (e *Engine) HandleText(ctx context.Context, link Link, displayName string, 
 	if err != nil {
 		return "", err
 	}
+	if err := e.finish(ctx, &sess, now, t.text, reply); err != nil {
+		return "", err
+	}
+	return reply, nil
+}
 
+// HandleImage processes one receipt photo and returns the reply to send. The
+// photo is downloaded, stored and scanned, and the result becomes a pending
+// draft that always waits for a literal "ya" in a later message: nothing is
+// posted here, whatever the scan confidence or the caption says. A new photo
+// replaces any pending draft; an unconfirmed photo is left for the 24 h
+// receiptstore sweep.
+func (e *Engine) HandleImage(ctx context.Context, link Link, displayName string, msg InboundMessage) (string, error) {
+	if e.scanner == nil || e.photos == nil || e.media == nil {
+		return "", errors.New("whatsapp engine: receipt photo handling is not configured")
+	}
+	now := e.now()
+	sess, err := e.sessions.Load(ctx, link.ID)
+	if err != nil {
+		return "", fmt.Errorf("load whatsapp session: %w", err)
+	}
+	sess.LinkID = link.ID
+	if sess.ExpiresAt.Before(now) {
+		sess.History, sess.Pending, sess.LastTxIDs, sess.LastTxAt = nil, nil, nil, nil
+	}
+
+	t := &turn{
+		e: e, link: link, name: displayName, msg: msg, now: now, sess: &sess,
+		text: truncateRunes(strings.TrimSpace(msg.Caption), maxInputRunes),
+	}
+	reply, err := t.photo(ctx)
+	if err != nil {
+		return "", err
+	}
+	userTurn := "[foto struk]"
+	if t.text != "" {
+		userTurn += " " + t.text
+	}
+	if err := e.finish(ctx, &sess, now, userTurn, reply); err != nil {
+		return "", err
+	}
+	return reply, nil
+}
+
+// finish records the exchange in the history (last maxTurns turns), extends
+// the session and saves it.
+func (e *Engine) finish(ctx context.Context, sess *Session, now time.Time, userText, reply string) error {
 	sess.History = append(sess.History,
-		Turn{Role: "user", Text: truncateRunes(t.text, maxTurnRunes)},
+		Turn{Role: "user", Text: truncateRunes(userText, maxTurnRunes)},
 		Turn{Role: "assistant", Text: truncateRunes(reply, maxTurnRunes)})
 	if len(sess.History) > maxTurns {
 		sess.History = append([]Turn(nil), sess.History[len(sess.History)-maxTurns:]...)
 	}
 	sess.ExpiresAt = now.Add(sessionTTL)
-	if err := e.sessions.Save(ctx, sess); err != nil {
-		return "", fmt.Errorf("save whatsapp session: %w", err)
+	if err := e.sessions.Save(ctx, *sess); err != nil {
+		return fmt.Errorf("save whatsapp session: %w", err)
 	}
-	return reply, nil
+	return nil
 }
 
 // turn is the state of handling one message.
@@ -180,7 +265,8 @@ func (t *turn) run(ctx context.Context) (string, error) {
 	sure := mi.Confidence >= t.e.minConfidence
 	switch mi.Intent {
 	case intentConfirm:
-		if sure {
+		// A photo draft is posted only on a literal "ya" (the shortcut above).
+		if sure && (t.sess.Pending == nil || !t.sess.Pending.FromPhoto) {
 			return t.confirm(ctx)
 		}
 		return t.askConfirmAgain(ctx)
@@ -304,7 +390,7 @@ func (t *turn) setAmount(it *DraftItem, m modelItem) {
 // answer fills only the fields the pending draft is missing.
 func (t *turn) answer(ctx context.Context, mi modelIntent) (string, error) {
 	prev := t.sess.Pending
-	p := &Pending{Items: append([]DraftItem(nil), prev.Items...), FromPhoto: prev.FromPhoto, SourceWAMID: prev.SourceWAMID}
+	p := &Pending{Items: append([]DraftItem(nil), prev.Items...), FromPhoto: prev.FromPhoto, SourceWAMID: prev.SourceWAMID, Merchant: prev.Merchant}
 	filled := false
 	for i, m := range mapAnswer(p, mi.Items, t) {
 		it := t.validate(p.Items[i])
@@ -412,7 +498,8 @@ func (t *turn) decide(ctx context.Context, p *Pending, mi modelIntent, allowAuto
 		}
 	}
 	if len(p.Missing) > 0 {
-		p.NeedsConfirm = false
+		// A photo draft always ends with a "ya", even once it is complete.
+		p.NeedsConfirm = p.FromPhoto
 		t.sess.Pending = p
 		return t.askMissing(p, mi.Reply), nil
 	}
@@ -421,6 +508,9 @@ func (t *turn) decide(ctx context.Context, p *Pending, mi modelIntent, allowAuto
 	}
 	p.NeedsConfirm = true
 	t.sess.Pending = p
+	if p.FromPhoto {
+		return replyConfirmPhoto(p.Merchant, t.draftLines(p)), nil
+	}
 	return replyConfirm(t.name, t.draftLines(p)), nil
 }
 
@@ -459,6 +549,10 @@ func (t *turn) confirm(ctx context.Context) (string, error) {
 	}
 	p := *prev
 	p.Items = append([]DraftItem(nil), prev.Items...)
+	// This message starts the post: a PostingWAMID left by an earlier failed
+	// message is replaced, so a retry of this message resumes and
+	// FailedPostReply matches this message's wamid.
+	p.PostingWAMID = ""
 	for i := range p.Items {
 		p.Items[i] = t.validate(p.Items[i])
 		if len(p.Items[i].Missing) > 0 {
@@ -710,4 +804,164 @@ func errClass(err error) string {
 	default:
 		return "other"
 	}
+}
+
+// photo runs the receipt-photo flow: download, sniff, store, scan, then a
+// pending draft that waits for "ya". Failures that the user can act on get a
+// reply; only a cancelled context or a ledger/session error is returned.
+func (t *turn) photo(ctx context.Context) (string, error) {
+	// The new photo replaces any pending draft, even if it fails below, so a
+	// later "ya" never posts a draft the user has moved on from.
+	t.sess.Pending = nil
+
+	img, err := t.e.downloadMedia(ctx, t.msg.WAMID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		slog.Warn("whatsapp engine: media download failed", "error_class", mediaErrClass(err))
+		return replyPhotoUnavailable(t.name), nil
+	}
+	mime, err := receiptstore.DetectImageType(img)
+	if err != nil {
+		return replyPhotoBadFile(t.name), nil
+	}
+	photoID, err := t.e.photos.Save(ctx, t.link.WorkspaceID, t.link.UserID, photoSource, img)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if errors.Is(err, receiptstore.ErrInvalidImage) {
+			return replyPhotoBadFile(t.name), nil
+		}
+		slog.Warn("whatsapp engine: receipt photo store failed", "error", err)
+		return replyPhotoUnavailable(t.name), nil
+	}
+	// From here on the stored photo stays unattached until a "ya"; on any
+	// failure it is removed by the receiptstore sweep.
+	draft, err := t.e.scanner.Scan(ctx, img, mime)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		slog.Warn("whatsapp engine: receipt scan failed", "not_configured", errors.Is(err, receipts.ErrNotConfigured))
+		return replyPhotoUnreadable(t.name), nil
+	}
+	if err := t.loadLists(ctx); err != nil {
+		return "", err
+	}
+	p := t.photoDraft(draft, photoID)
+	if t.text != "" {
+		if err := t.applyCaption(ctx, p); err != nil {
+			return "", err
+		}
+	}
+	return t.decide(ctx, p, modelIntent{}, false)
+}
+
+// downloadMedia fetches the message's media, retrying up to mediaRetries
+// times (mediaRetryWait apart) while KirimDev reports it is not ready yet.
+func (e *Engine) downloadMedia(ctx context.Context, wamid string) ([]byte, error) {
+	for attempt := 0; ; attempt++ {
+		b, err := e.media.DownloadMedia(ctx, wamid, receiptstore.MaxImageBytes)
+		if err == nil || attempt >= mediaRetries || !mediaNotReady(err) {
+			return b, err
+		}
+		if err := e.wait(ctx, mediaRetryWait); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// mediaNotReady reports a KirimDev answer meaning the media exists but cannot
+// be fetched yet (404 before the file is available, 425 Too Early).
+func mediaNotReady(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && (se.Code == http.StatusNotFound || se.Code == http.StatusTooEarly)
+}
+
+// mediaErrClass names a download failure without its message.
+func mediaErrClass(err error) string {
+	var se *StatusError
+	if errors.As(err, &se) {
+		return "http_" + strconv.Itoa(se.Code)
+	}
+	return "other"
+}
+
+// photoDraft turns a scan into a one-item pending draft: expense, the
+// receipt's total (0, or a non-IDR currency, leaves the amount missing so it
+// is asked), its date (empty means today), the category guess (matched or
+// falling back like text) and the link's default account.
+func (t *turn) photoDraft(d receipts.Draft, photoID string) *Pending {
+	merchant := cleanMerchantLabel(d.Merchant)
+	it := DraftItem{
+		Direction:      ledger.DirectionExpense,
+		Category:       d.CategoryGuess,
+		Note:           merchant,
+		ReceiptPhotoID: photoID,
+	}
+	if d.Currency == "" || d.Currency == "IDR" {
+		it.AmountMinor = d.TotalMinor
+	}
+	if d.OccurredAt != nil {
+		it.OccurredOn = d.OccurredAt.Format("2006-01-02")
+	}
+	return &Pending{Items: []DraftItem{it}, FromPhoto: true, NeedsConfirm: true, SourceWAMID: t.msg.WAMID, Merchant: merchant}
+}
+
+// applyCaption reads the caption with the text intent (the photo draft is
+// shown to the model as the pending draft) and lets it set only direction,
+// category, account and a valid date on the draft. The amount always comes
+// from the receipt or a later typed answer, and the intent the model picks
+// (confirm, reject, cancel_last, ...) is ignored: a caption never posts or
+// deletes anything. An AI failure leaves the draft as scanned.
+func (t *turn) applyCaption(ctx context.Context, p *Pending) error {
+	t.sess.Pending = p
+	resp, err := t.e.chat.Complete(ctx, ai.Request{Messages: t.messages(), MaxTokens: intentMaxTokens, Temperature: intentTemperature})
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		slog.Warn("whatsapp engine: ai unavailable for caption", "error_class", errClass(err))
+		return nil
+	}
+	mi, err := parseIntent(resp.Content)
+	if err != nil || len(mi.Items) == 0 {
+		return nil
+	}
+	m, it := mi.Items[0], &p.Items[0]
+	if d := ledger.Direction(m.Direction); d.Valid() {
+		it.Direction = d
+	}
+	if m.Category != "" {
+		// Only an exact category replaces the receipt's guess; an unknown name
+		// would otherwise fall back to "Other ...".
+		if c, ok := MatchCategory(m.Category, it.Direction, t.cats); ok && norm(c.Name) == norm(m.Category) {
+			it.Category = c.Name
+		}
+	}
+	if m.Account != "" {
+		it.Account = m.Account
+	}
+	if m.OccurredOn != "" {
+		if _, err := ValidateOccurredOn(m.OccurredOn, t.now); err == nil {
+			it.OccurredOn = m.OccurredOn
+		}
+	}
+	return nil
+}
+
+// cleanMerchantLabel makes a scanned merchant name safe to show inside
+// WhatsApp bold markup: control and formatting characters removed, length
+// capped.
+func cleanMerchantLabel(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch r {
+		case '*', '_', '~', '`':
+			return -1
+		}
+		return r
+	}, s)
+	return sanitizeLabel(s, maxMerchantRunes)
 }

@@ -42,6 +42,9 @@ type Pending struct {
 	NeedsConfirm bool        `json:"needs_confirm"`
 	FromPhoto    bool        `json:"from_photo"`
 	SourceWAMID  string      `json:"source_wamid"`
+	// Merchant is the cleaned merchant name of a photo draft, shown in its
+	// confirm question; empty for text drafts.
+	Merchant string `json:"merchant,omitempty"`
 	// PostingWAMID is set, and saved, before the first item is created: it is
 	// the wamid of the message whose handling is posting this draft. A retry
 	// of that message resumes from this draft without calling the AI.

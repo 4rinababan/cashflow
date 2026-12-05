@@ -32,6 +32,16 @@ func replyAIBusy(n string) string {
 	return "Maaf " + n + ", AI sedang sibuk. Coba lagi sebentar atau catat lewat aplikasi."
 }
 
+func replyPhotoUnreadable(n string) string {
+	return "Struknya kurang terbaca, " + n + ". Ketik saja, misal: *beli kopi 54500 kemarin*."
+}
+
+func replyPhotoBadFile(n string) string { return "Kirim foto struk (JPG/PNG) ya, " + n + "." }
+
+func replyPhotoUnavailable(n string) string {
+	return "Maaf " + n + ", foto belum bisa diproses. Coba lagi sebentar."
+}
+
 func replyTypeBatal(n string) string {
 	return "Ketik *batal* untuk membatalkan transaksi terakhir, " + n + "."
 }
@@ -108,8 +118,21 @@ func replyPosted(n string, lines []postedLine) string {
 }
 
 func replyConfirm(n string, lines []postedLine) string {
+	return confirmQuestion(n+", saya catat ini ya:", lines)
+}
+
+// replyConfirmPhoto is the confirm question for a receipt-photo draft.
+func replyConfirmPhoto(merchant string, lines []postedLine) string {
+	header := "Struk terbaca:"
+	if merchant != "" {
+		header = "Struk *" + merchant + "* terbaca:"
+	}
+	return confirmQuestion(header, lines)
+}
+
+func confirmQuestion(header string, lines []postedLine) string {
 	var b strings.Builder
-	b.WriteString(n + ", saya catat ini ya:")
+	b.WriteString(header)
 	for _, l := range lines {
 		b.WriteString("\n- ")
 		b.WriteString(l.String())
