@@ -40,10 +40,10 @@ func (m *memInbound) Enqueue(_ context.Context, msg InboundMessage) (bool, error
 func (m *memInbound) ClaimNext(context.Context) (InboundMessage, bool, error) {
 	return InboundMessage{}, false, nil
 }
-func (m *memInbound) MarkDone(context.Context, string) error                 { return nil }
-func (m *memInbound) MarkFailed(context.Context, string, string, bool) error { return nil }
-func (m *memInbound) RequeueStale(context.Context, time.Time) (int, error)   { return 0, nil }
-func (m *memInbound) PurgeBefore(context.Context, time.Time) (int, error)    { return 0, nil }
+func (m *memInbound) MarkDone(context.Context, InboundMessage) error                 { return nil }
+func (m *memInbound) MarkFailed(context.Context, InboundMessage, string, bool) error { return nil }
+func (m *memInbound) RequeueStale(context.Context, time.Time) (int, error)           { return 0, nil }
+func (m *memInbound) PurgeBefore(context.Context, time.Time) (int, error)            { return 0, nil }
 
 var hookNow = time.Unix(1733300100, 0)
 

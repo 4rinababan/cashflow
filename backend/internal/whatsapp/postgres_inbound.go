@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -39,11 +40,17 @@ func (s *PostgresInboundStore) ClaimNext(ctx context.Context) (InboundMessage, b
 			WHERE i.status='pending'
 			  AND NOT EXISTS (SELECT 1 FROM whatsapp_inbound p WHERE p.from_phone=i.from_phone AND p.status='processing')
 			ORDER BY i.received_at FOR UPDATE SKIP LOCKED LIMIT 1)
-		RETURNING id, wamid, from_phone, kind, COALESCE(body,''), COALESCE(media_ref,''), COALESCE(media_url,''), COALESCE(caption,''), received_at`
+		RETURNING id, wamid, from_phone, kind, attempts, COALESCE(body,''), COALESCE(media_ref,''), COALESCE(media_url,''), COALESCE(caption,''), received_at`
 	var m InboundMessage
 	var kind string
-	err := s.pool.QueryRow(ctx, q).Scan(&m.ID, &m.WAMID, &m.FromPhone, &kind, &m.Body, &m.MediaRef, &m.MediaURL, &m.Caption, &m.ReceivedAt)
+	err := s.pool.QueryRow(ctx, q).Scan(&m.ID, &m.WAMID, &m.FromPhone, &kind, &m.Attempts, &m.Body, &m.MediaRef, &m.MediaURL, &m.Caption, &m.ReceivedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
+		return InboundMessage{}, false, nil
+	}
+	// Another worker already holds a row of this phone (unique index on
+	// processing rows): nothing claimable right now.
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return InboundMessage{}, false, nil
 	}
 	if err != nil {
@@ -53,16 +60,15 @@ func (s *PostgresInboundStore) ClaimNext(ctx context.Context) (InboundMessage, b
 	return m, true, nil
 }
 
-func (s *PostgresInboundStore) MarkDone(ctx context.Context, id string) error {
+func (s *PostgresInboundStore) MarkDone(ctx context.Context, m InboundMessage) error {
 	const q = `
 		UPDATE whatsapp_inbound
 		SET status='done', processed_at=now(), body=NULL, media_ref=NULL, media_url=NULL, caption=NULL
-		WHERE id = $1`
-	_, err := s.pool.Exec(ctx, q, id)
-	return err
+		WHERE id = $1 AND status='processing' AND attempts = $2`
+	return claimResult(s.pool.Exec(ctx, q, m.ID, m.Attempts))
 }
 
-func (s *PostgresInboundStore) MarkFailed(ctx context.Context, id, reason string, retry bool) error {
+func (s *PostgresInboundStore) MarkFailed(ctx context.Context, m InboundMessage, reason string, retry bool) error {
 	const q = `
 		UPDATE whatsapp_inbound SET
 			last_error = $2,
@@ -72,9 +78,8 @@ func (s *PostgresInboundStore) MarkFailed(ctx context.Context, id, reason string
 			media_ref  = CASE WHEN $3 AND attempts < $4 THEN media_ref  ELSE NULL END,
 			media_url  = CASE WHEN $3 AND attempts < $4 THEN media_url  ELSE NULL END,
 			caption    = CASE WHEN $3 AND attempts < $4 THEN caption    ELSE NULL END
-		WHERE id = $1`
-	_, err := s.pool.Exec(ctx, q, id, reason, retry, maxAttempts)
-	return err
+		WHERE id = $1 AND status='processing' AND attempts = $5`
+	return claimResult(s.pool.Exec(ctx, q, m.ID, reason, retry, maxAttempts, m.Attempts))
 }
 
 func (s *PostgresInboundStore) RequeueStale(ctx context.Context, olderThan time.Time) (int, error) {
@@ -96,4 +101,14 @@ func (s *PostgresInboundStore) PurgeBefore(ctx context.Context, before time.Time
 	const q = `DELETE FROM whatsapp_inbound WHERE status IN ('done','failed') AND received_at < $1`
 	tag, err := s.pool.Exec(ctx, q, before)
 	return int(tag.RowsAffected()), err
+}
+
+func claimResult(tag pgconn.CommandTag, err error) error {
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrClaimLost
+	}
+	return nil
 }

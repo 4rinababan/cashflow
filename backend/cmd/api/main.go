@@ -183,9 +183,6 @@ func run() error {
 
 	var whatsappWebhook http.Handler
 	if cfg.WhatsAppEnabled() {
-		if len(cfg.KirimdevWebhookSecrets) == 0 {
-			return errors.New("WhatsApp enabled but KIRIMDEV_WEBHOOK_SECRET is empty: refusing to accept unsigned webhooks")
-		}
 		whatsappWebhook = whatsapp.WebhookHandler(whatsapp.NewPostgresInboundStore(pool), cfg.KirimdevWebhookSecrets, time.Now)
 	}
 

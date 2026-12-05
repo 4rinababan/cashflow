@@ -176,6 +176,17 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	// A partial KirimDev config would silently switch WhatsApp off while
+	// KirimDev keeps retrying a 404 webhook, so it is a startup error.
+	if cfg.KirimdevAPIKey != "" {
+		if strings.TrimSpace(cfg.KirimdevPhoneNumberID) == "" {
+			return Config{}, fmt.Errorf("KIRIMDEV_API_KEY is set but KIRIMDEV_PHONE_NUMBER_ID is empty")
+		}
+		if len(cfg.KirimdevWebhookSecrets) == 0 {
+			return Config{}, fmt.Errorf("KIRIMDEV_API_KEY is set but KIRIMDEV_WEBHOOK_SECRET is empty")
+		}
+	}
+
 	smtpPortRaw := getEnv("SMTP_PORT", "465")
 	smtpPort, err := strconv.Atoi(smtpPortRaw)
 	if err != nil {

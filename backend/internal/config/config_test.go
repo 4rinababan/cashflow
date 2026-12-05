@@ -266,3 +266,21 @@ func TestLoad_R2EnabledNeedsAllFour(t *testing.T) {
 		})
 	})
 }
+
+func TestLoad_PartialKirimdevConfigFails(t *testing.T) {
+	cases := map[string]map[string]string{
+		"missing phone id": {"KIRIMDEV_API_KEY": "k", "KIRIMDEV_WEBHOOK_SECRET": "s"},
+		"missing secret":   {"KIRIMDEV_API_KEY": "k", "KIRIMDEV_PHONE_NUMBER_ID": "p"},
+		"blank secret":     {"KIRIMDEV_API_KEY": "k", "KIRIMDEV_PHONE_NUMBER_ID": "p", "KIRIMDEV_WEBHOOK_SECRET": " , "},
+	}
+	for name, env := range cases {
+		env["DATABASE_URL"] = testDBURL
+		t.Run(name, func(t *testing.T) {
+			withEnv(t, env, func() {
+				if _, err := Load(); err == nil {
+					t.Error("Load() error = nil, want an error")
+				}
+			})
+		})
+	}
+}

@@ -115,3 +115,9 @@ CREATE TRIGGER trg_receipt_photos_tombstone
 
 ALTER TABLE transactions
     ADD COLUMN source TEXT NOT NULL DEFAULT 'app' CHECK (source IN ('app', 'whatsapp'));
+
+-- At most one in-flight message per sender, enforced by the database so two
+-- workers can never process the same phone concurrently.
+CREATE UNIQUE INDEX uq_whatsapp_inbound_phone_processing
+    ON whatsapp_inbound(from_phone)
+    WHERE status = 'processing';

@@ -1,3 +1,4 @@
+DROP INDEX IF EXISTS uq_whatsapp_inbound_phone_processing;
 ALTER TABLE transactions DROP COLUMN IF EXISTS source;
 DROP TRIGGER IF EXISTS trg_receipt_photos_tombstone ON receipt_photos;
 DROP FUNCTION IF EXISTS receipt_photos_tombstone();
