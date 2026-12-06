@@ -140,8 +140,9 @@ func (s *Service) InviteMember(ctx context.Context, workspaceID, callerUserID, e
 }
 
 // AcceptInvite adds acceptingUserID to the invite's workspace as a member.
-// The invite must be unexpired and not already used; accepting it twice (or
-// with a wrong/expired token) returns the same ErrInviteInvalid either way.
+// The invite must be unexpired, not already used, and addressed to the
+// accepting user's email; accepting it twice, from another account, or with
+// a wrong/expired token returns the same ErrInviteInvalid in every case.
 func (s *Service) AcceptInvite(ctx context.Context, rawToken, acceptingUserID string) (Workspace, error) {
 	invite, err := s.invites.GetByTokenHash(ctx, hashInviteToken(rawToken))
 	if err != nil {
@@ -155,10 +156,7 @@ func (s *Service) AcceptInvite(ctx context.Context, rawToken, acceptingUserID st
 		return Workspace{}, ErrAlreadyAMember
 	}
 
-	if err := s.members.Add(ctx, Member{WorkspaceID: invite.WorkspaceID, UserID: acceptingUserID, Role: RoleMember}); err != nil {
-		return Workspace{}, err
-	}
-	if err := s.invites.MarkAccepted(ctx, invite.ID); err != nil {
+	if err := s.invites.Accept(ctx, invite.ID, acceptingUserID); err != nil {
 		return Workspace{}, err
 	}
 

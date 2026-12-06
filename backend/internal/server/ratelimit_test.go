@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -49,14 +50,14 @@ func TestIPRateLimiter_RefillsOverTime(t *testing.T) {
 func TestClientIP_ParsesHostFromRemoteAddr(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "203.0.113.5:54321"
-	if got := clientIP(req); got != "203.0.113.5" {
+	if got := (clientIPResolver{}).clientIP(req); got != "203.0.113.5" {
 		t.Errorf("clientIP() = %q, want 203.0.113.5", got)
 	}
 }
 
 func TestWithRateLimit_Returns429OnceLimitExceeded(t *testing.T) {
 	limiter := newIPRateLimiter(rate.Limit(1), 1)
-	handler := withRateLimit(limiter, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := withRateLimit(limiter, clientIPResolver{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -76,5 +77,65 @@ func TestWithRateLimit_Returns429OnceLimitExceeded(t *testing.T) {
 	handler.ServeHTTP(second, newRequest())
 	if second.Code != http.StatusTooManyRequests {
 		t.Errorf("second request status = %d, want 429", second.Code)
+	}
+}
+
+func TestClientIP_IgnoresForwardedForFromAnUntrustedPeer(t *testing.T) {
+	ips := clientIPResolver{trusted: []netip.Prefix{netip.MustParsePrefix("172.18.0.0/16")}}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "198.51.100.7:4000"
+	req.Header.Set("X-Forwarded-For", "203.0.113.99")
+	if got := ips.clientIP(req); got != "198.51.100.7" {
+		t.Errorf("clientIP() = %q, want the untrusted peer 198.51.100.7", got)
+	}
+}
+
+func TestClientIP_UsesRightmostUntrustedForwardedForBehindATrustedProxy(t *testing.T) {
+	ips := clientIPResolver{trusted: []netip.Prefix{netip.MustParsePrefix("172.18.0.0/16")}}
+	cases := []struct{ name, xff, want string }{
+		{"single", "203.0.113.5", "203.0.113.5"},
+		{"client-spoofed left entry ignored", "1.1.1.1, 203.0.113.5", "203.0.113.5"},
+		{"trusted hops skipped", "203.0.113.5, 172.18.0.9", "203.0.113.5"},
+		{"no header falls back to peer", "", "172.18.0.2"},
+		{"garbage falls back to peer", "1.1.1.1, nope", "172.18.0.2"},
+		{"ipv4-mapped ipv6 unmapped", "::ffff:203.0.113.5", "203.0.113.5"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "172.18.0.2:4000"
+			if c.xff != "" {
+				req.Header.Set("X-Forwarded-For", c.xff)
+			}
+			if got := ips.clientIP(req); got != c.want {
+				t.Errorf("clientIP() = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestWithRateLimit_BehindAProxyLimitsEachClientSeparately(t *testing.T) {
+	ips := clientIPResolver{trusted: []netip.Prefix{netip.MustParsePrefix("172.18.0.0/16")}}
+	limiter := newIPRateLimiter(rate.Limit(1), 1)
+	handler := withRateLimit(limiter, ips, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	send := func(client string) int {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "172.18.0.2:4000" // every request arrives via the proxy
+		req.Header.Set("X-Forwarded-For", client)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if send("203.0.113.1") != http.StatusOK {
+		t.Fatal("client A first request should pass")
+	}
+	if send("203.0.113.1") != http.StatusTooManyRequests {
+		t.Fatal("client A second request should be limited")
+	}
+	if code := send("203.0.113.2"); code != http.StatusOK {
+		t.Fatalf("client B status = %d, want 200: one client must not lock out the others", code)
 	}
 }

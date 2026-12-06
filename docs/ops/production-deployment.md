@@ -139,6 +139,26 @@ having to notice or intervene, and `monitor.py` (below) would catch and
 email about the gap regardless. To force it immediately instead of waiting
 for cron: `~/cashflow/scripts/reapply-caddy-route.sh`.
 
+**Client IPs and rate limiting.** Behind Caddy every request's direct peer
+is `rxtrade-caddy-1`, so without configuration the per-IP rate limits
+(login/register 2/min, general 10/s) treat all users as one client: one
+noisy client locks everyone out of login. Set `TRUSTED_PROXY_CIDRS` in the
+server's `.env` to the `cashflow_edge` subnet:
+
+```
+docker network inspect cashflow_edge -f '{{(index .IPAM.Config 0).Subnet}}'
+```
+
+The API then reads `X-Forwarded-For` only from peers inside that subnet,
+right to left, and keys limits on the first address outside it. Requests
+from any other peer ignore the header, so a client cannot spoof its IP.
+If `cashflow_edge` is ever recreated with a different subnet, the setting
+stops matching and the API falls back to the old shared-bucket behaviour
+(safe, not exploitable); update the value and redeploy. If Cloudflare (or
+another proxy) is ever put in front of Caddy, the rightmost entry becomes
+that proxy's edge IP: add its published ranges to `TRUSTED_PROXY_CIDRS`
+as well. Check the actual hop count before relying on it.
+
 ## Secrets
 
 `~/cashflow/.env` on the VPS (mode 600, git-ignored, never committed) holds

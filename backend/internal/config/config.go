@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -110,6 +111,11 @@ type Config struct {
 	// WADailyTextLimit / WADailyPhotoLimit cap WhatsApp AI calls per user/day.
 	WADailyTextLimit  int
 	WADailyPhotoLimit int
+	// TrustedProxyCIDRs lists the reverse proxies (e.g. the Docker network
+	// Caddy reaches the API over) whose X-Forwarded-For is believed for
+	// per-client rate limiting. Empty means RemoteAddr only. From
+	// TRUSTED_PROXY_CIDRS, comma-separated; an invalid entry fails startup.
+	TrustedProxyCIDRs []netip.Prefix
 }
 
 // Load reads and validates configuration from environment variables.
@@ -208,6 +214,14 @@ func Load() (Config, error) {
 		cfg.SMTPImplicitTLS = parsed
 	} else {
 		cfg.SMTPImplicitTLS = implicitTLSDefault
+	}
+
+	for _, raw := range splitCSV(os.Getenv("TRUSTED_PROXY_CIDRS")) {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid TRUSTED_PROXY_CIDRS entry %q: %w", raw, err)
+		}
+		cfg.TrustedProxyCIDRs = append(cfg.TrustedProxyCIDRs, prefix.Masked())
 	}
 
 	if cfg.DatabaseURL == "" {

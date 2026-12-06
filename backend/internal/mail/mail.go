@@ -8,6 +8,7 @@ package mail
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -126,20 +127,34 @@ func (m *SMTPMailer) dial(ctx context.Context, addr string) (net.Conn, error) {
 	return m.dialer.DialContext(ctx, "tcp", addr)
 }
 
-// NoopMailer logs instead of sending, for a dev/staging environment with no
-// SMTP server configured. Workspace invites still "work" (the invite row and
-// its link are created) — an operator can read the link from the log until
-// real SMTP credentials are set.
+// ErrNotConfigured is returned by DisabledMailer: no SMTP server is set up,
+// so nothing can be delivered.
+var ErrNotConfigured = errors.New("email delivery is not configured")
+
+// NoopMailer logs instead of sending, for a local development environment
+// with no SMTP server configured. It logs only the subject and the
+// recipient's domain: a body can carry a secret (an invite link holds its
+// raw token), and logs are read by more people than an inbox.
 type NoopMailer struct{}
 
 func (NoopMailer) Send(_ context.Context, msg Message) error {
-	body := msg.HTMLBody
-	if body == "" {
-		body = msg.TextBody
-	}
-	slog.Warn("SMTP not configured — logging email instead of sending it",
-		"to", msg.To, "subject", msg.Subject, "body", body)
+	slog.Warn("SMTP not configured — email not sent",
+		"to_domain", recipientDomain(msg.To), "subject", msg.Subject)
 	return nil
+}
+
+// DisabledMailer refuses every message with ErrNotConfigured. Production
+// uses it when SMTP is not set, so a caller can tell the user the email was
+// not sent instead of reporting success.
+type DisabledMailer struct{}
+
+func (DisabledMailer) Send(context.Context, Message) error { return ErrNotConfigured }
+
+func recipientDomain(addr string) string {
+	if i := strings.LastIndexByte(addr, '@'); i >= 0 {
+		return addr[i+1:]
+	}
+	return ""
 }
 
 func buildMIMEMessage(fromName, fromAddress string, msg Message) []byte {

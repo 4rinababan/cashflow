@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+
+	"cashflow-backend/internal/mail"
 )
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -33,6 +35,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		respondJSON(w, http.StatusForbidden, errorBody(err.Error()))
 	case errors.Is(err, ErrInvalidName), errors.Is(err, ErrInviteInvalid), errors.Is(err, ErrAlreadyAMember):
 		respondJSON(w, http.StatusBadRequest, errorBody(err.Error()))
+	case errors.Is(err, mail.ErrNotConfigured):
+		respondJSON(w, http.StatusServiceUnavailable, errorBody("invite email cannot be sent: email delivery is not configured"))
 	default:
 		respondJSON(w, http.StatusInternalServerError, errorBody("internal error"))
 	}

@@ -107,6 +107,42 @@ func (m *memoryRefreshStore) Revoke(_ context.Context, id string, replacedBy *st
 	return nil
 }
 
+func (m *memoryRefreshStore) Rotate(ctx context.Context, oldID string, next auth.RefreshToken) (auth.RefreshToken, error) {
+	for _, rt := range m.byHash {
+		if rt.ID != oldID {
+			continue
+		}
+		if rt.RevokedAt != nil || !time.Now().Before(rt.ExpiresAt) {
+			return auth.RefreshToken{}, auth.ErrInvalidToken
+		}
+		created, _ := m.Create(ctx, next)
+		return created, m.Revoke(ctx, oldID, &created.ID)
+	}
+	return auth.RefreshToken{}, auth.ErrInvalidToken
+}
+
+func (m *memoryRefreshStore) RevokeChain(ctx context.Context, id string) error {
+	for {
+		var next *string
+		for _, rt := range m.byHash {
+			if rt.ID == id {
+				next = rt.ReplacedBy
+			}
+		}
+		if next == nil {
+			return nil
+		}
+		for hash, rt := range m.byHash {
+			if rt.ID == *next && rt.RevokedAt == nil {
+				now := time.Now()
+				rt.RevokedAt = &now
+				m.byHash[hash] = rt
+			}
+		}
+		id = *next
+	}
+}
+
 // ----- minimal in-memory workspace fakes: internal/workspaces' own tests
 // (once added) would cover Service's own rules; these just need to satisfy
 // the store interfaces so the router can be wired end to end, including a
@@ -247,16 +283,32 @@ func (s *memoryInviteStore) GetByTokenHash(_ context.Context, tokenHash string) 
 	return i, nil
 }
 
-func (s *memoryInviteStore) MarkAccepted(_ context.Context, id string) error {
-	for hash, i := range s.db.invites {
-		if i.ID == id {
-			now := time.Now()
-			i.AcceptedAt = &now
-			s.db.invites[hash] = i
-			return nil
-		}
+func (s *memoryInviteStore) Accept(_ context.Context, inviteID, userID string) error {
+	u, ok := s.db.users.byID[userID]
+	if !ok {
+		return workspaces.ErrInviteInvalid
 	}
-	return workspaces.ErrNotFound
+	for hash, i := range s.db.invites {
+		if i.ID != inviteID {
+			continue
+		}
+		now := time.Now()
+		if i.AcceptedAt != nil || !now.Before(i.ExpiresAt) || u.Email != i.Email {
+			return workspaces.ErrInviteInvalid
+		}
+		for _, m := range s.db.members {
+			if m.WorkspaceID == i.WorkspaceID && m.UserID == userID {
+				return workspaces.ErrAlreadyAMember
+			}
+		}
+		i.AcceptedAt = &now
+		s.db.invites[hash] = i
+		s.db.members = append(s.db.members, workspaces.Member{
+			WorkspaceID: i.WorkspaceID, UserID: userID, Role: workspaces.RoleMember, CreatedAt: now,
+		})
+		return nil
+	}
+	return workspaces.ErrInviteInvalid
 }
 
 // fakeMailer records every message it's asked to send instead of opening a
@@ -1217,6 +1269,56 @@ func TestRouter_InviteAcceptThenBothMembersShareTheSameLedger(t *testing.T) {
 	}
 	if !bytesContains(listRec.Body.Bytes(), "Kas Warung") {
 		t.Errorf("member's account list = %s, want to see the owner's shared account", listRec.Body.String())
+	}
+}
+
+func TestRouter_InviteCannotBeAcceptedByAnotherAccount(t *testing.T) {
+	mailer := &fakeMailer{}
+	deps, _ := newTestDepsWithMailer(fakePinger{}, mailer)
+	router := NewRouter(deps)
+
+	ownerToken, _ := registerAndGetWorkspace(t, router, "bind-owner@example.com")
+	_, _ = registerAndGetWorkspace(t, router, "budi@example.com")
+	otherToken, _ := registerAndGetWorkspace(t, router, "bind-other@example.com")
+
+	createBody, _ := json.Marshal(map[string]string{"name": "Warung Budi"})
+	createRec := httptest.NewRecorder()
+	createReq := httptest.NewRequest(http.MethodPost, "/workspaces", bytes.NewReader(createBody))
+	createReq.Header.Set("Authorization", "Bearer "+ownerToken)
+	router.ServeHTTP(createRec, createReq)
+	var shared struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &shared); err != nil {
+		t.Fatalf("decode created workspace: %v", err)
+	}
+
+	inviteBody, _ := json.Marshal(map[string]string{"email": "budi@example.com"})
+	inviteRec := httptest.NewRecorder()
+	inviteReq := httptest.NewRequest(http.MethodPost, "/workspaces/"+shared.ID+"/invites", bytes.NewReader(inviteBody))
+	inviteReq.Header.Set("Authorization", "Bearer "+ownerToken)
+	router.ServeHTTP(inviteRec, inviteReq)
+	if inviteRec.Code != http.StatusAccepted || len(mailer.sent) != 1 {
+		t.Fatalf("invite status = %d, emails = %d", inviteRec.Code, len(mailer.sent))
+	}
+	token := inviteTokenFromEmail(t, mailer.sent[0].HTMLBody)
+
+	// A leaked link must not let a different account join.
+	acceptBody, _ := json.Marshal(map[string]string{"token": token})
+	acceptRec := httptest.NewRecorder()
+	acceptReq := httptest.NewRequest(http.MethodPost, "/workspaces/invites/accept", bytes.NewReader(acceptBody))
+	acceptReq.Header.Set("Authorization", "Bearer "+otherToken)
+	router.ServeHTTP(acceptRec, acceptReq)
+	if acceptRec.Code != http.StatusBadRequest {
+		t.Fatalf("accept by other account status = %d, want 400; body=%s", acceptRec.Code, acceptRec.Body.String())
+	}
+
+	listRec := httptest.NewRecorder()
+	listReq := httptest.NewRequest(http.MethodGet, "/workspaces/"+shared.ID+"/accounts", nil)
+	listReq.Header.Set("Authorization", "Bearer "+otherToken)
+	router.ServeHTTP(listRec, listReq)
+	if listRec.Code == http.StatusOK {
+		t.Fatalf("other account can read the workspace after a rejected accept")
 	}
 }
 

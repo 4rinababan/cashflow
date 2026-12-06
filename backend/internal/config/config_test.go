@@ -284,3 +284,46 @@ func TestLoad_PartialKirimdevConfigFails(t *testing.T) {
 		})
 	}
 }
+
+func TestLoad_TrustedProxyCIDRsParsesAList(t *testing.T) {
+	withEnv(t, map[string]string{
+		"DATABASE_URL":        "postgres://user:pass@localhost:5432/db",
+		"TRUSTED_PROXY_CIDRS": " 172.18.0.0/16 , fd00::/8 ,",
+	}, func() {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if len(cfg.TrustedProxyCIDRs) != 2 || cfg.TrustedProxyCIDRs[0].String() != "172.18.0.0/16" {
+			t.Fatalf("TrustedProxyCIDRs = %v", cfg.TrustedProxyCIDRs)
+		}
+	})
+}
+
+func TestLoad_TrustedProxyCIDRsEmptyByDefault(t *testing.T) {
+	withEnv(t, map[string]string{
+		"DATABASE_URL":        "postgres://user:pass@localhost:5432/db",
+		"TRUSTED_PROXY_CIDRS": "",
+	}, func() {
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if len(cfg.TrustedProxyCIDRs) != 0 {
+			t.Fatalf("TrustedProxyCIDRs = %v, want empty", cfg.TrustedProxyCIDRs)
+		}
+	})
+}
+
+func TestLoad_TrustedProxyCIDRsRejectsAnInvalidEntry(t *testing.T) {
+	for _, bad := range []string{"172.18.0.1", "not-a-cidr", "10.0.0.0/33"} {
+		withEnv(t, map[string]string{
+			"DATABASE_URL":        "postgres://user:pass@localhost:5432/db",
+			"TRUSTED_PROXY_CIDRS": bad,
+		}, func() {
+			if _, err := Load(); err == nil {
+				t.Errorf("Load() with TRUSTED_PROXY_CIDRS=%q error = nil, want an error", bad)
+			}
+		})
+	}
+}

@@ -114,8 +114,12 @@ func run() error {
 			FromName:    cfg.SMTPFromName,
 			ImplicitTLS: cfg.SMTPImplicitTLS,
 		})
+	} else if cfg.Env == "production" {
+		// Invites answer 503 rather than claiming an email went out.
+		mailer = mail.DisabledMailer{}
+		slog.Warn("SMTP_PASSWORD not set — workspace invites are disabled until SMTP is configured")
 	} else {
-		slog.Warn("SMTP_PASSWORD not set — workspace invite emails will only be logged, not sent")
+		slog.Warn("SMTP_PASSWORD not set — workspace invite emails are not sent (development)")
 	}
 
 	workspaceService := workspaces.NewService(
@@ -251,6 +255,7 @@ func run() error {
 		AdminPassword:    cfg.AdminPassword,
 		WhatsAppAdmin:    whatsappAdmin,
 		WhatsAppWebhook:  whatsappWebhook,
+		TrustedProxies:   cfg.TrustedProxyCIDRs,
 	})
 
 	errCh := make(chan error, 1)

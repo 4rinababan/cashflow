@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/netip"
 
 	"golang.org/x/time/rate"
 
@@ -36,6 +37,9 @@ type Deps struct {
 	// WhatsAppWebhook is nil when the WhatsApp channel is not configured; the
 	// POST /webhooks/kirimdev route is then not registered.
 	WhatsAppWebhook http.Handler
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For is
+	// believed when rate limiting by client IP. Empty: RemoteAddr only.
+	TrustedProxies []netip.Prefix
 }
 
 // NewRouter builds the full request handler: routes wrapped in the standard
@@ -52,9 +56,10 @@ func NewRouter(deps Deps) http.Handler {
 	// burst of 5) — Phase 7 hardening against credential-stuffing/signup-spam
 	// bots, which target exactly these two endpoints. General traffic gets
 	// the much looser default below.
+	ips := clientIPResolver{trusted: deps.TrustedProxies}
 	authLimiter := newIPRateLimiter(rate.Limit(2.0/60.0), 5)
-	mux.Handle("POST /auth/register", withRateLimit(authLimiter, auth.RegisterHandler(deps.AuthService)))
-	mux.Handle("POST /auth/login", withRateLimit(authLimiter, auth.LoginHandler(deps.AuthService)))
+	mux.Handle("POST /auth/register", withRateLimit(authLimiter, ips, auth.RegisterHandler(deps.AuthService)))
+	mux.Handle("POST /auth/login", withRateLimit(authLimiter, ips, auth.LoginHandler(deps.AuthService)))
 	mux.HandleFunc("POST /auth/refresh", auth.RefreshHandler(deps.AuthService))
 
 	requireAuth := auth.RequireAuth(deps.TokenIssuer)
@@ -135,5 +140,5 @@ func NewRouter(deps Deps) http.Handler {
 	// route, on top of the stricter one above — a backstop against generic
 	// abuse/runaway clients, not meant to bother a real user of the app.
 	generalLimiter := newIPRateLimiter(10, 20)
-	return withMiddleware(withRateLimit(generalLimiter, mux))
+	return withMiddleware(withRateLimit(generalLimiter, ips, mux))
 }

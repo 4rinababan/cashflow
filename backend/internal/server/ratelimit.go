@@ -3,6 +3,8 @@ package server
 import (
 	"net"
 	"net/http"
+	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -61,11 +63,11 @@ func (l *ipRateLimiter) sweepLoop() {
 	}
 }
 
-// withRateLimit rejects a request with 429 once its client IP exceeds
-// limiter's rate.
-func withRateLimit(limiter *ipRateLimiter, next http.Handler) http.Handler {
+// withRateLimit rejects a request with 429 once its client IP, as ips
+// resolves it, exceeds limiter's rate.
+func withRateLimit(limiter *ipRateLimiter, ips clientIPResolver, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !limiter.allow(clientIP(r)) {
+		if !limiter.allow(ips.clientIP(r)) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests, please slow down"})
 			return
 		}
@@ -73,7 +75,51 @@ func withRateLimit(limiter *ipRateLimiter, next http.Handler) http.Handler {
 	})
 }
 
-func clientIP(r *http.Request) string {
+// clientIPResolver finds the address a request came from. Behind a reverse
+// proxy every request's RemoteAddr is the proxy, so with no trusted proxies
+// configured all clients would share one rate-limit bucket. X-Forwarded-For
+// is only read when the direct peer is a trusted proxy; anyone else could
+// put any address in it.
+type clientIPResolver struct {
+	trusted []netip.Prefix
+}
+
+func (c clientIPResolver) clientIP(r *http.Request) string {
+	peer := remoteHost(r)
+	if !c.isTrusted(peer) {
+		return peer
+	}
+	// Walk X-Forwarded-For right to left: each trusted proxy appended the
+	// address it received from, so the first untrusted entry is the client.
+	// Entries left of it were written by the client and are ignored.
+	entries := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(entries) - 1; i >= 0; i-- {
+		addr, err := netip.ParseAddr(strings.TrimSpace(entries[i]))
+		if err != nil {
+			return peer // malformed: fall back to the proxy rather than trust it
+		}
+		if !c.isTrusted(addr.Unmap().String()) {
+			return addr.Unmap().String()
+		}
+	}
+	return peer
+}
+
+func (c clientIPResolver) isTrusted(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range c.trusted {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func remoteHost(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr

@@ -3,9 +3,9 @@ package workspaces
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -199,10 +199,39 @@ func (s *PostgresInviteStore) GetByTokenHash(ctx context.Context, tokenHash stri
 	return i, nil
 }
 
-func (s *PostgresInviteStore) MarkAccepted(ctx context.Context, id string) error {
-	const q = `UPDATE workspace_invites SET accepted_at = $2 WHERE id = $1`
-	_, err := s.pool.Exec(ctx, q, id, time.Now())
-	return err
+func (s *PostgresInviteStore) Accept(ctx context.Context, inviteID, userID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+
+	// The row lock this UPDATE takes serialises concurrent accepts: the loser
+	// re-checks accepted_at after the winner commits and matches nothing.
+	const claimQ = `
+		UPDATE workspace_invites i SET accepted_at = now()
+		FROM users u
+		WHERE i.id = $1 AND u.id = $2 AND u.email = i.email
+		  AND i.accepted_at IS NULL AND i.expires_at > now()
+		RETURNING i.workspace_id
+	`
+	var workspaceID string
+	if err := tx.QueryRow(ctx, claimQ, inviteID, userID).Scan(&workspaceID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInviteInvalid
+		}
+		return err
+	}
+
+	const memberQ = `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, $3)`
+	if _, err := tx.Exec(ctx, memberQ, workspaceID, userID, string(RoleMember)); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return ErrAlreadyAMember
+		}
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func scanInvite(row rowScanner) (Invite, error) {

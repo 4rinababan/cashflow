@@ -32,6 +32,14 @@ type RefreshTokenStore interface {
 	Create(ctx context.Context, rt RefreshToken) (RefreshToken, error)
 	GetByHash(ctx context.Context, hash string) (RefreshToken, error)
 	Revoke(ctx context.Context, id string, replacedBy *string) error
+	// Rotate atomically stores next and revokes oldID pointing at it, but only
+	// while oldID is still unrevoked and unexpired; otherwise nothing is
+	// stored and it returns ErrInvalidToken. Two concurrent refreshes of the
+	// same token therefore cannot both succeed.
+	Rotate(ctx context.Context, oldID string, next RefreshToken) (RefreshToken, error)
+	// RevokeChain revokes every token issued from id by rotation (following
+	// replaced_by), used when an already-rotated token is presented again.
+	RevokeChain(ctx context.Context, id string) error
 }
 
 type PostgresRefreshTokenStore struct {
@@ -69,6 +77,55 @@ func (s *PostgresRefreshTokenStore) GetByHash(ctx context.Context, hash string) 
 func (s *PostgresRefreshTokenStore) Revoke(ctx context.Context, id string, replacedBy *string) error {
 	const q = `UPDATE refresh_tokens SET revoked_at = now(), replaced_by = $2 WHERE id = $1`
 	_, err := s.pool.Exec(ctx, q, id, replacedBy)
+	return err
+}
+
+func (s *PostgresRefreshTokenStore) Rotate(ctx context.Context, oldID string, next RefreshToken) (RefreshToken, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return RefreshToken{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+
+	const insertQ = `
+		INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
+		VALUES ($1, $2, $3)
+		RETURNING id, user_id, token_hash, expires_at, revoked_at, replaced_by, created_at
+	`
+	created, err := scanRefreshToken(tx.QueryRow(ctx, insertQ, next.UserID, next.TokenHash, next.ExpiresAt))
+	if err != nil {
+		return RefreshToken{}, err
+	}
+
+	const revokeQ = `
+		UPDATE refresh_tokens SET revoked_at = now(), replaced_by = $2
+		WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()
+	`
+	tag, err := tx.Exec(ctx, revokeQ, oldID, created.ID)
+	if err != nil {
+		return RefreshToken{}, err
+	}
+	if tag.RowsAffected() != 1 {
+		return RefreshToken{}, ErrInvalidToken
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return RefreshToken{}, err
+	}
+	return created, nil
+}
+
+func (s *PostgresRefreshTokenStore) RevokeChain(ctx context.Context, id string) error {
+	const q = `
+		WITH RECURSIVE chain(id) AS (
+			SELECT replaced_by FROM refresh_tokens WHERE id = $1 AND replaced_by IS NOT NULL
+			UNION
+			SELECT r.replaced_by FROM refresh_tokens r JOIN chain c ON r.id = c.id
+			WHERE r.replaced_by IS NOT NULL
+		)
+		UPDATE refresh_tokens SET revoked_at = now()
+		WHERE id IN (SELECT id FROM chain) AND revoked_at IS NULL
+	`
+	_, err := s.pool.Exec(ctx, q, id)
 	return err
 }
 

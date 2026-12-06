@@ -5,7 +5,9 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -107,10 +109,17 @@ func (s *Service) Login(ctx context.Context, email, password string) (AuthResult
 // expired, or unknown token is rejected — this also means a stolen-and-later
 // refreshed token invalidates itself for the legitimate holder, which is a
 // visible signal something is wrong, not a silent security hole.
+//
+// Presenting a token that was already rotated (or losing a concurrent
+// rotation of it) means two parties hold it, so every token issued from it is
+// revoked too: the thief's chain dies with the legitimate one.
 func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (AuthResult, error) {
 	existing, err := s.refresh.GetByHash(ctx, HashToken(rawRefreshToken))
 	if err != nil {
 		return AuthResult{}, ErrInvalidToken
+	}
+	if existing.RevokedAt != nil && existing.ReplacedBy != nil {
+		return AuthResult{}, s.revokeReusedChain(ctx, existing.ID)
 	}
 	if !existing.isUsable(time.Now()) {
 		return AuthResult{}, ErrInvalidToken
@@ -121,16 +130,38 @@ func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (AuthResu
 		return AuthResult{}, ErrInvalidToken
 	}
 
-	result, newID, err := s.issueSessionWithID(ctx, u)
+	access, expiresAt, err := s.tokens.IssueAccessToken(u.ID)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	rawRefresh, hash, err := NewRefreshToken()
+	if err != nil {
+		return AuthResult{}, err
+	}
+	_, err = s.refresh.Rotate(ctx, existing.ID, RefreshToken{
+		UserID:    u.ID,
+		TokenHash: hash,
+		ExpiresAt: time.Now().Add(RefreshTokenTTL),
+	})
+	if errors.Is(err, ErrInvalidToken) {
+		return AuthResult{}, s.revokeReusedChain(ctx, existing.ID)
+	}
 	if err != nil {
 		return AuthResult{}, err
 	}
 
-	if err := s.refresh.Revoke(ctx, existing.ID, &newID); err != nil {
-		return AuthResult{}, err
-	}
+	return AuthResult{User: u, AccessToken: access, AccessExpiresAt: expiresAt, RefreshToken: rawRefresh}, nil
+}
 
-	return result, nil
+// revokeReusedChain revokes the tokens issued from id and returns the error
+// Refresh reports: ErrInvalidToken, or the store error if revoking failed
+// (fail closed: a 500 rather than a silent "invalid" with the chain alive).
+func (s *Service) revokeReusedChain(ctx context.Context, id string) error {
+	if err := s.refresh.RevokeChain(ctx, id); err != nil {
+		return fmt.Errorf("revoke reused refresh token chain: %w", err)
+	}
+	slog.Warn("refresh token reuse detected; descendant tokens revoked", "refresh_token_id", id)
+	return ErrInvalidToken
 }
 
 // Logout revokes the presented refresh token. Idempotent: an unknown or

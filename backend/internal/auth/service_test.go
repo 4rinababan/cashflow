@@ -94,6 +94,43 @@ func (f *fakeRefreshStore) Revoke(_ context.Context, id string, replacedBy *stri
 	return nil
 }
 
+func (f *fakeRefreshStore) Rotate(_ context.Context, oldID string, next RefreshToken) (RefreshToken, error) {
+	for hash, rt := range f.byHash {
+		if rt.ID != oldID {
+			continue
+		}
+		if !rt.isUsable(time.Now()) {
+			return RefreshToken{}, ErrInvalidToken
+		}
+		f.nextID++
+		next.ID = fmt.Sprintf("refresh-%d", f.nextID)
+		next.CreatedAt = time.Now()
+		f.byHash[next.TokenHash] = next
+		now := time.Now()
+		rt.RevokedAt, rt.ReplacedBy = &now, &next.ID
+		f.byHash[hash] = rt
+		return next, nil
+	}
+	return RefreshToken{}, ErrInvalidToken
+}
+
+func (f *fakeRefreshStore) RevokeChain(_ context.Context, id string) error {
+	byID := map[string]RefreshToken{}
+	for _, rt := range f.byHash {
+		byID[rt.ID] = rt
+	}
+	for cur := byID[id].ReplacedBy; cur != nil; {
+		rt := byID[*cur]
+		if rt.RevokedAt == nil {
+			now := time.Now()
+			rt.RevokedAt = &now
+			f.byHash[rt.TokenHash] = rt
+		}
+		cur = rt.ReplacedBy
+	}
+	return nil
+}
+
 func newTestService() (*Service, *fakeUserStore, *fakeRefreshStore) {
 	us := newFakeUserStore()
 	rs := newFakeRefreshStore()
@@ -199,12 +236,59 @@ func TestService_Refresh_RotatesTheTokenAndTheOldOneStopsWorking(t *testing.T) {
 		t.Error("Refresh() returned the same refresh token instead of a new one")
 	}
 
-	if _, err := svc.Refresh(ctx, registered.RefreshToken); !errors.Is(err, ErrInvalidToken) {
-		t.Errorf("reusing the old (rotated-away) refresh token: error = %v, want ErrInvalidToken", err)
-	}
-
 	if _, err := svc.Refresh(ctx, rotated.RefreshToken); err != nil {
 		t.Errorf("using the new refresh token: error = %v, want nil", err)
+	}
+}
+
+// A rotated-away token presented again means two parties hold it: it is
+// rejected and every token issued from it is revoked, so a thief who
+// refreshed first loses their session too.
+func TestService_Refresh_ReuseOfRotatedTokenRevokesItsDescendants(t *testing.T) {
+	svc, _, _ := newTestService()
+	ctx := context.Background()
+	registered, err := svc.Register(ctx, "a@example.com", "correct-horse", "A")
+	if err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	second, err := svc.Refresh(ctx, registered.RefreshToken)
+	if err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	third, err := svc.Refresh(ctx, second.RefreshToken)
+	if err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+
+	if _, err := svc.Refresh(ctx, registered.RefreshToken); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("reusing the first token: error = %v, want ErrInvalidToken", err)
+	}
+	if _, err := svc.Refresh(ctx, third.RefreshToken); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("newest token after reuse: error = %v, want ErrInvalidToken (chain revoked)", err)
+	}
+}
+
+// Logout revokes without a replacement: presenting a logged-out token is a
+// plain rejection, not a reuse that revokes anything else.
+func TestService_Refresh_LoggedOutTokenDoesNotTouchOtherSessions(t *testing.T) {
+	svc, _, _ := newTestService()
+	ctx := context.Background()
+	a, err := svc.Register(ctx, "a@example.com", "correct-horse", "A")
+	if err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	other, err := svc.Login(ctx, "a@example.com", "correct-horse")
+	if err != nil {
+		t.Fatalf("Login() error = %v", err)
+	}
+	if err := svc.Logout(ctx, a.RefreshToken); err != nil {
+		t.Fatalf("Logout() error = %v", err)
+	}
+	if _, err := svc.Refresh(ctx, a.RefreshToken); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("logged-out token: error = %v, want ErrInvalidToken", err)
+	}
+	if _, err := svc.Refresh(ctx, other.RefreshToken); err != nil {
+		t.Errorf("other session: error = %v, want nil", err)
 	}
 }
 

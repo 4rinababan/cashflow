@@ -96,5 +96,10 @@ type MemberStore interface {
 type InviteStore interface {
 	Create(ctx context.Context, i Invite) (Invite, error)
 	GetByTokenHash(ctx context.Context, tokenHash string) (Invite, error)
-	MarkAccepted(ctx context.Context, id string) error
+	// Accept atomically marks inviteID used and adds userID as a member, but
+	// only while the invite is unused, unexpired, and addressed to userID's
+	// email; otherwise nothing changes and it returns ErrInviteInvalid. It
+	// returns ErrAlreadyAMember if userID already belongs to the workspace.
+	// Two concurrent accepts of one invite therefore cannot both succeed.
+	Accept(ctx context.Context, inviteID, userID string) error
 }
