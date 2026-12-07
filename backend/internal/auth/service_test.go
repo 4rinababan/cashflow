@@ -81,6 +81,22 @@ func (f *fakeUserStore) GetByID(_ context.Context, id string) (users.User, error
 	return users.User{}, users.ErrNotFound
 }
 
+// SetPassword updates the hash; revoking refresh tokens in the same
+// transaction is the Postgres store's job (its integration test).
+func (f *fakeUserStore) SetPassword(_ context.Context, id, passwordHash string) error {
+	u, ok := f.byID[id]
+	if !ok {
+		return users.ErrNotFound
+	}
+	u.PasswordHash = passwordHash
+	f.byID[id] = u
+	f.byPhone[u.Phone] = u
+	if u.Email != "" {
+		f.byEmail[u.Email] = u
+	}
+	return nil
+}
+
 func (f *fakeUserStore) Delete(_ context.Context, id string) error {
 	u, ok := f.byID[id]
 	if !ok {
@@ -484,5 +500,49 @@ func TestService_CreateAccount_RejectsATakenPhoneAndAnEmptyEmailIsAllowed(t *tes
 	}
 	if _, err := svc.CreateAccount(ctx, NewAccount{Phone: "+6281200000000", PasswordHash: hash, DisplayName: "Other"}); !errors.Is(err, users.ErrPhoneTaken) {
 		t.Fatalf("second CreateAccount() error = %v, want ErrPhoneTaken", err)
+	}
+}
+
+// ----- ChangePassword -----
+
+func TestService_ChangePassword_ReplacesThePasswordAndReturnsANewSession(t *testing.T) {
+	svc, _, _ := newTestService()
+	ctx := context.Background()
+	reg, err := testRegister(svc, ctx, "budi@example.com", "correct-horse", "Budi Santoso")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := svc.ChangePassword(ctx, reg.User.ID, "correct-horse", "battery-staple")
+	if err != nil {
+		t.Fatalf("ChangePassword error = %v", err)
+	}
+	if result.AccessToken == "" || result.RefreshToken == "" || result.RefreshToken == reg.RefreshToken {
+		t.Fatalf("want a fresh session, got %+v", result)
+	}
+	if _, err := svc.Login(ctx, "budi@example.com", "correct-horse"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("login with old password error = %v, want ErrInvalidCredentials", err)
+	}
+	if _, err := svc.Login(ctx, "budi@example.com", "battery-staple"); err != nil {
+		t.Fatalf("login with new password error = %v", err)
+	}
+}
+
+func TestService_ChangePassword_RejectsAWrongCurrentPasswordOrAShortNewOne(t *testing.T) {
+	svc, _, _ := newTestService()
+	ctx := context.Background()
+	reg, err := testRegister(svc, ctx, "budi@example.com", "correct-horse", "Budi Santoso")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.ChangePassword(ctx, reg.User.ID, "wrong-horse", "battery-staple"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("wrong current password error = %v, want ErrInvalidCredentials", err)
+	}
+	if _, err := svc.ChangePassword(ctx, reg.User.ID, "correct-horse", "short"); !errors.Is(err, ErrPasswordTooShort) {
+		t.Fatalf("short new password error = %v, want ErrPasswordTooShort", err)
+	}
+	if _, err := svc.Login(ctx, "budi@example.com", "correct-horse"); err != nil {
+		t.Fatalf("password must be unchanged after failures: %v", err)
 	}
 }

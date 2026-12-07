@@ -7,6 +7,7 @@ import { formatDay } from "../../lib/dates";
 import { passkeysSupported } from "../../lib/webauthn";
 import { useSession } from "../../session/session";
 import { deviceName } from "./device";
+import { ChangePassword } from "./ChangePassword";
 import { PushSettings } from "./PushSettings";
 
 export default function Profile() {
@@ -88,6 +89,8 @@ export default function Profile() {
           </ul>
         )}
       </Card>
+
+      <ChangePassword />
 
       <PushSettings />
 

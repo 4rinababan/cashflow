@@ -218,6 +218,43 @@ func (s *Service) Logout(ctx context.Context, rawRefreshToken string) error {
 	return s.refresh.Revoke(ctx, existing.ID, nil)
 }
 
+// ChangePassword replaces the signed-in user's password after checking the
+// current one. Every session of the user ends (users.Store.SetPassword) and
+// the caller gets a fresh one, so the device that changed it stays signed in.
+// A wrong current password is ErrInvalidCredentials.
+func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, newPassword string) (AuthResult, error) {
+	u, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	if !VerifyPassword(u.PasswordHash, currentPassword) {
+		return AuthResult{}, ErrInvalidCredentials
+	}
+	hash, err := HashNewPassword(newPassword)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	return s.ResetPassword(ctx, u.ID, hash)
+}
+
+// ResetPassword stores passwordHash (from HashNewPassword) for userID, ends
+// every session of the user and starts a new one. internal/passwordreset
+// calls it once the phone has been proven over WhatsApp.
+func (s *Service) ResetPassword(ctx context.Context, userID, passwordHash string) (AuthResult, error) {
+	if passwordHash == "" {
+		return AuthResult{}, fmt.Errorf("reset password: missing password hash")
+	}
+	if err := s.users.SetPassword(ctx, userID, passwordHash); err != nil {
+		return AuthResult{}, fmt.Errorf("set password: %w", err)
+	}
+	u, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	slog.Info("password changed; all sessions revoked", "user_id", userID)
+	return s.issueSession(ctx, u)
+}
+
 // CurrentUser looks up the user behind an already-verified access token's subject.
 func (s *Service) CurrentUser(ctx context.Context, userID string) (users.User, error) {
 	return s.users.GetByID(ctx, userID)

@@ -26,6 +26,15 @@ export const signupStartedSchema = z.object({
 });
 export type SignupStarted = z.infer<typeof signupStartedSchema>;
 
+export const resetStartedSchema = z.object({
+  resetId: z.string(),
+  secret: z.string(),
+  code: z.string(),
+  waLink: z.string(),
+  expiresAt: z.string(),
+});
+export type ResetStarted = z.infer<typeof resetStartedSchema>;
+
 export const roleSchema = z.enum(["owner", "member"]);
 
 export const workspaceSchema = z.object({

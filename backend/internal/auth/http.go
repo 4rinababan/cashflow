@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"catetin-backend/internal/users"
@@ -54,6 +55,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, users.ErrNotFound):
 		respondJSON(w, http.StatusNotFound, errorBody("user not found"))
 	default:
+		slog.Error("request failed", "error", err)
 		respondJSON(w, http.StatusInternalServerError, errorBody("internal error"))
 	}
 }

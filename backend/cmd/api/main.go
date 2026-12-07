@@ -20,6 +20,7 @@ import (
 	"catetin-backend/internal/ledger"
 	"catetin-backend/internal/notifications"
 	"catetin-backend/internal/passkey"
+	"catetin-backend/internal/passwordreset"
 	"catetin-backend/internal/platform/db"
 	"catetin-backend/internal/receipts"
 	"catetin-backend/internal/receiptstore"
@@ -151,6 +152,7 @@ func run() error {
 	}
 
 	signupService := signup.NewService(signup.NewPostgresStore(pool), authService, userStore, cfg.SignupWhatsAppNumber, time.Now)
+	resetService := passwordreset.NewService(passwordreset.NewPostgresStore(pool), userStore, authService, cfg.SignupWhatsAppNumber, time.Now)
 	if cfg.SignupWhatsAppNumber == "" {
 		slog.Warn("SIGNUP_WHATSAPP_NUMBER not set — POST /auth/signup/start will return 503")
 	}
@@ -258,6 +260,7 @@ func run() error {
 		worker := whatsapp.NewWorker(inbound, linkService, userStore, engine, kirimdev,
 			whatsapp.NewPostgresUsageStore(pool), sessions, cfg.WADailyTextLimit, cfg.WADailyPhotoLimit, time.Now)
 		worker.SetSignupVerifier(signupService)
+		worker.SetResetVerifier(resetService)
 		background.Add(1)
 		go func() {
 			defer background.Done()
@@ -277,6 +280,7 @@ func run() error {
 		Pinger:            pool,
 		AuthService:       authService,
 		SignupService:     signupService,
+		PasswordReset:     resetService,
 		PasskeyService:    passkeyService,
 		TokenIssuer:       tokenIssuer,
 		LedgerService:     ledgerService,

@@ -202,8 +202,10 @@ reset never touches it).
 Keys in `~/catetin/.env` (none of them are secret):
 
 - `SIGNUP_WHATSAPP_NUMBER`: the KirimDev business number in E.164
-  (`+62…`). New users send `DAFTAR <code>` to it. Needs the `KIRIMDEV_*`
-  keys; startup fails if it is set without them. Empty: signup answers 503.
+  (`+62…`). New users send `DAFTAR <code>` to it, and users who forgot
+  their password send `RESET <code>`. Needs the `KIRIMDEV_*` keys; startup
+  fails if it is set without them. Empty: signup and password reset answer
+  503.
 - `WEBAUTHN_RP_ID=catetin.online` and `WEBAUTHN_ORIGINS=https://catetin.online`.
   Empty RP ID: passkey routes answer 503.
 - `ANDROID_CERT_SHA256`: comma-separated SHA-256 fingerprints of the

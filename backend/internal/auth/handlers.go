@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -183,5 +184,42 @@ func DeleteMeHandler(svc *Service) http.HandlerFunc {
 		}
 
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
+}
+
+// ChangePasswordHandler handles POST /auth/password (behind RequireAuth):
+// checks the current password, stores the new one, ends every other session
+// and answers with a fresh session for this device. A wrong current password
+// is 403, not 401: clients treat 401 as an expired session and sign out.
+func ChangePasswordHandler(svc *Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := UserIDFromContext(r.Context())
+		if !ok {
+			respondJSON(w, http.StatusUnauthorized, errorBody("not authenticated"))
+			return
+		}
+		var req changePasswordRequest
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		if req.CurrentPassword == "" {
+			respondJSON(w, http.StatusBadRequest, errorBody("currentPassword is required"))
+			return
+		}
+		result, err := svc.ChangePassword(r.Context(), userID, req.CurrentPassword, req.NewPassword)
+		if err != nil {
+			if errors.Is(err, ErrInvalidCredentials) {
+				respondJSON(w, http.StatusForbidden, errorBody("current password is wrong"))
+				return
+			}
+			writeServiceError(w, err)
+			return
+		}
+		WriteAuthResult(w, r, http.StatusOK, result)
 	}
 }

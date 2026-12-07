@@ -10,20 +10,16 @@ package signup
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/big"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
 	"catetin-backend/internal/auth"
+	"catetin-backend/internal/phoneproof"
 	"catetin-backend/internal/users"
 )
 
@@ -175,17 +171,17 @@ func (s *Service) Start(ctx context.Context, in StartInput) (Started, error) {
 		return Started{}, ErrTooManyAttempts
 	}
 
-	code, err := newCode()
+	code, err := phoneproof.NewCode()
 	if err != nil {
 		return Started{}, err
 	}
-	secret, err := newSecret()
+	secret, err := phoneproof.NewSecret()
 	if err != nil {
 		return Started{}, err
 	}
 	created, err := s.store.Create(ctx, Request{
 		Phone: phone, DisplayName: name, Email: email, PasswordHash: passwordHash,
-		CodeHash: codeHash(phone, code), SecretHash: hashHex(secret),
+		CodeHash: phoneproof.CodeHash(phone, code), SecretHash: phoneproof.HashHex(secret),
 		Status: StatusPending, ExpiresAt: now.Add(codeTTL),
 	})
 	if err != nil {
@@ -223,7 +219,7 @@ func (s *Service) VerifyFromWhatsApp(ctx context.Context, fromPhone, body string
 	if err != nil {
 		return "", true, fmt.Errorf("find pending signup: %w", err)
 	}
-	if subtle.ConstantTimeCompare([]byte(codeHash(fromPhone, m[1])), []byte(req.CodeHash)) != 1 {
+	if !phoneproof.Equal(phoneproof.CodeHash(fromPhone, m[1]), req.CodeHash) {
 		if err := s.store.AddAttempt(ctx, req.ID, maxAttempts); err != nil {
 			return "", true, fmt.Errorf("count wrong signup code: %w", err)
 		}
@@ -248,7 +244,7 @@ func (s *Service) Complete(ctx context.Context, id, secret string) (auth.AuthRes
 	if err != nil {
 		return auth.AuthResult{}, "", err
 	}
-	if subtle.ConstantTimeCompare([]byte(hashHex(secret)), []byte(req.SecretHash)) != 1 {
+	if !phoneproof.Equal(phoneproof.HashHex(secret), req.SecretHash) {
 		return auth.AuthResult{}, "", ErrNotFound
 	}
 	now := s.now()
@@ -275,29 +271,4 @@ func (s *Service) Complete(ctx context.Context, id, secret string) (auth.AuthRes
 		return auth.AuthResult{}, "", err
 	}
 	return result, StatusCompleted, nil
-}
-
-func newCode() (string, error) {
-	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%06d", n.Int64()), nil
-}
-
-func newSecret() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
-}
-
-// codeHash binds the code to the number, so a code is only valid when sent
-// from the number it was issued for.
-func codeHash(phone, code string) string { return hashHex(phone + ":" + code) }
-
-func hashHex(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
 }

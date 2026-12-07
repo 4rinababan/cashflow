@@ -11,6 +11,7 @@ import (
 	"catetin-backend/internal/ledger"
 	"catetin-backend/internal/notifications"
 	"catetin-backend/internal/passkey"
+	"catetin-backend/internal/passwordreset"
 	"catetin-backend/internal/receipts"
 	"catetin-backend/internal/reports"
 	"catetin-backend/internal/signup"
@@ -19,9 +20,12 @@ import (
 
 // Deps are the dependencies NewRouter needs to wire up every route.
 type Deps struct {
-	Pinger           Pinger
-	AuthService      *auth.Service
-	SignupService    *signup.Service
+	Pinger        Pinger
+	AuthService   *auth.Service
+	SignupService *signup.Service
+	// PasswordReset is the forgotten-password flow ("RESET <code>" over
+	// WhatsApp).
+	PasswordReset    *passwordreset.Service
 	TokenIssuer      *auth.TokenIssuer
 	LedgerService    *ledger.Service
 	ReceiptService   *receipts.Service
@@ -81,8 +85,15 @@ func NewRouter(deps Deps) http.Handler {
 	mux.Handle("POST /auth/signup/complete", signup.CompleteHandler(deps.SignupService))
 	mux.Handle("POST /auth/login", withRateLimit(authLimiter, ips, auth.LoginHandler(deps.AuthService)))
 	mux.HandleFunc("POST /auth/refresh", auth.RefreshHandler(deps.AuthService))
+	// A forgotten password is reset the same way: "RESET <code>" from the
+	// number (internal/passwordreset); complete is the app's poll.
+	mux.Handle("POST /auth/password-reset/start", withRateLimit(authLimiter, ips, passwordreset.StartHandler(deps.PasswordReset)))
+	mux.Handle("POST /auth/password-reset/complete", passwordreset.CompleteHandler(deps.PasswordReset))
 
 	requireAuth := auth.RequireAuth(deps.TokenIssuer)
+	// Changing the password checks the current one, so it is limited like a
+	// login against guessing with a stolen access token.
+	mux.Handle("POST /auth/password", withRateLimit(authLimiter, ips, requireAuth(auth.ChangePasswordHandler(deps.AuthService))))
 	mux.Handle("POST /auth/logout", requireAuth(auth.LogoutHandler(deps.AuthService)))
 	mux.Handle("GET /auth/me", requireAuth(auth.MeHandler(deps.AuthService)))
 	mux.Handle("DELETE /auth/me", requireAuth(auth.DeleteMeHandler(deps.AuthService)))

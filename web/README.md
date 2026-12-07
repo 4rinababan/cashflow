@@ -34,6 +34,10 @@ Query, Tailwind. Online only; offline use is the Android app's job.
 - The splash (`src/components/Splash.tsx`) shows the Ryuga Solusindo logo,
   then Catetin, once per browser session; a tap skips it and "reduce motion"
   turns the light sweep off.
+- Password fields use `PasswordField` (`src/components/ui.tsx`) with a
+  show/hide eye button. `/lupa-password` resets a forgotten password with a
+  `RESET <code>` WhatsApp message (the same wait screen as signup,
+  `src/pages/WhatsAppVerify.tsx`); Profil has a "Ganti kata sandi" card.
 - Passkeys use the browser's WebAuthn API (`src/lib/webauthn.ts`). The
   backend's RP ID is `catetin.online` and `WEBAUTHN_ORIGINS` must include
   `https://catetin.online`.

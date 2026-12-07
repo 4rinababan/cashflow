@@ -7,6 +7,7 @@ export function userMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 429) return "Terlalu banyak percobaan, coba lagi nanti.";
     if (err.status === 401) return "Sesi berakhir, silakan masuk lagi.";
+    if (err.status === 410) return "Waktu verifikasi habis. Silakan mulai lagi.";
     if (err.status >= 500) return "Server sedang bermasalah, coba lagi nanti.";
     return err.message || "Permintaan ditolak server.";
   }

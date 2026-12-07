@@ -4,7 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { authApi } from "../api/auth";
 import { ApiError } from "../api/http";
 import { passkeysApi } from "../api/passkeys";
-import { Button, ErrorBox, Field } from "../components/ui";
+import { Button, ErrorBox, Field, PasswordField } from "../components/ui";
 import { ValidationError } from "../lib/errors";
 import { normalizePhone } from "../lib/phone";
 import { passkeysSupported } from "../lib/webauthn";
@@ -66,14 +66,18 @@ export default function Login() {
           inputMode="email"
           required
         />
-        <Field
+        <PasswordField
           label="Kata sandi"
-          type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           autoComplete="current-password"
           required
         />
+        <div className="-mt-2 text-right">
+          <Link to="/lupa-password" className="text-sm font-semibold text-brand hover:underline">
+            Lupa kata sandi?
+          </Link>
+        </div>
         <ErrorBox error={login.error ?? passkey.error} />
         <Button type="submit" className="w-full" busy={login.isPending}>
           Masuk

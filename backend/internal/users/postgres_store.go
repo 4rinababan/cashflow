@@ -64,6 +64,27 @@ func (s *PostgresStore) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+func (s *PostgresStore) SetPassword(ctx context.Context, id, passwordHash string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+
+	tag, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1`, id, passwordHash)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *PostgresStore) lookup(ctx context.Context, query string, arg any) (User, error) {
 	u, err := scanUser(s.pool.QueryRow(ctx, query, arg))
 	if err != nil {

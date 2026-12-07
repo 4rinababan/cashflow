@@ -974,3 +974,43 @@ func TestProcessOne_LinkedNumberNeverReachesSignup(t *testing.T) {
 		t.Fatalf("signup calls = %v, want none for a linked number", sv.calls)
 	}
 }
+
+// --- password reset verification -------------------------------------------
+
+func TestProcessOne_LinkedNumberResetCodeGoesToReset(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.addLink(StatusActive)
+	rv := &fakeSignup{reply: "Nomor terverifikasi", handled: true}
+	h.w.SetResetVerifier(rv)
+
+	h.process(t, h.msg(KindText, "RESET 123456"))
+	h.wantLastReply(t, "Nomor terverifikasi")
+	if len(rv.calls) != 1 || rv.calls[0] != whPhone+"|RESET 123456" {
+		t.Fatalf("reset calls = %v, want the normalized sender and the body", rv.calls)
+	}
+	h.wantNoAI(t)
+}
+
+func TestProcessOne_UnlinkedNumberNonResetTextStillReachesSignup(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	rv := &fakeSignup{handled: false}
+	sv := &fakeSignup{reply: "signup", handled: true}
+	h.w.SetResetVerifier(rv)
+	h.w.SetSignupVerifier(sv)
+
+	h.process(t, h.msg(KindText, "DAFTAR 123456"))
+	h.wantLastReply(t, "signup")
+	if len(rv.calls) != 1 || len(sv.calls) != 1 {
+		t.Fatalf("reset calls = %v, signup calls = %v; want one each", rv.calls, sv.calls)
+	}
+}
+
+func TestProcessOne_ResetErrorLeavesTheMessageForRetry(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.w.SetResetVerifier(&fakeSignup{handled: true, err: errors.New("db down")})
+
+	h.process(t, h.msg(KindText, "RESET 123456"))
+	if n := len(h.sender.list()); n != 0 {
+		t.Fatalf("sent %d replies, want none while reset errors", n)
+	}
+}

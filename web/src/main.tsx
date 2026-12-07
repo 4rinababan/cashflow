@@ -27,6 +27,7 @@ const router = createBrowserRouter([
   { path: "/", element: <Landing /> },
   { path: "/masuk", element: <Login /> },
   { path: "/daftar", element: <Register /> },
+  { path: "/lupa-password", lazy: async () => ({ Component: (await import("./pages/ForgotPassword")).default }) },
   {
     path: "/app",
     lazy: async () => ({ Component: (await import("./pages/app/AppLayout")).default }),

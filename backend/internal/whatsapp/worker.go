@@ -102,17 +102,27 @@ type Worker struct {
 	sendTimeout time.Duration
 	// signup, when set, gets text from numbers with no link first, so a
 	// "DAFTAR <code>" can confirm an app signup (see SetSignupVerifier).
-	signup SignupVerifier
+	signup CodeVerifier
+	// reset, when set, gets text from every number first, linked or not, so
+	// a "RESET <code>" can confirm a password reset (SetResetVerifier).
+	reset CodeVerifier
 }
 
-// SignupVerifier confirms app signups by WhatsApp. handled=false means the
-// message is not a signup code and the normal unregistered reply applies.
-type SignupVerifier interface {
+// CodeVerifier confirms an app flow (signup, password reset) by a code the
+// user texts from the number being proven. handled=false means the message
+// is not that flow's code and normal handling applies.
+type CodeVerifier interface {
 	VerifyFromWhatsApp(ctx context.Context, fromPhone, body string) (reply string, handled bool, err error)
 }
 
+// SignupVerifier is the signup flow's CodeVerifier.
+type SignupVerifier = CodeVerifier
+
 // SetSignupVerifier wires the signup flow in; call before Run.
-func (w *Worker) SetSignupVerifier(v SignupVerifier) { w.signup = v }
+func (w *Worker) SetSignupVerifier(v CodeVerifier) { w.signup = v }
+
+// SetResetVerifier wires the password reset flow in; call before Run.
+func (w *Worker) SetResetVerifier(v CodeVerifier) { w.reset = v }
 
 func NewWorker(inbound InboundStore, links *LinkService, users UserLookup, engine *Engine, sender Sender, usage UsageStore, sessions SessionPurger, textLimit, photoLimit int, now func() time.Time) *Worker {
 	if now == nil {
@@ -263,6 +273,16 @@ func (w *Worker) decide(ctx context.Context, m InboundMessage) (outcome, error) 
 	if err != nil {
 		slog.Warn("whatsapp worker: sender phone not valid, ignored", "wamid", m.WAMID)
 		return outcome{}, nil
+	}
+	if w.reset != nil && m.Kind == KindText {
+		// A forgotten password can belong to a linked number too.
+		reply, handled, rerr := w.reset.VerifyFromWhatsApp(ctx, phone, m.Body)
+		if rerr != nil {
+			return outcome{}, fmt.Errorf("password reset verify: %w", rerr)
+		}
+		if handled {
+			return outcome{reply: reply}, nil
+		}
 	}
 	link, err := w.links.FindOpenByPhone(ctx, phone)
 	if errors.Is(err, ErrNotFound) {

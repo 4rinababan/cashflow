@@ -41,6 +41,12 @@ POST /auth/logout     {refreshToken}, needs Authorization: Bearer <accessToken> 
 GET  /auth/me         Authorization: Bearer <accessToken>                      -> 200 {id, phone, email, displayName}
 DELETE /auth/me       Authorization: Bearer <accessToken>                      -> 204 (Phase 8: permanently deletes the
                                                                                         account and everything it owns)
+POST /auth/password   {currentPassword, newPassword}, needs Bearer             -> 200 same shape as login (a new session)
+                                                                                  403 wrong current password
+POST /auth/password-reset/start    {phone, newPassword}
+                           -> 201 {resetId, secret, code, waLink, expiresAt}
+POST /auth/password-reset/complete {resetId, secret}
+                           -> 202 pending, 200 new session once, 410 expired, 404 unknown/wrong secret
 ```
 
 - Access tokens are JWT (HS256, 15 min TTL). Refresh tokens are random opaque
@@ -70,6 +76,23 @@ DELETE /auth/me       Authorization: Bearer <accessToken>                      -
 - Login failures return the same generic error (`invalid phone/email or
   password`), and an unknown identifier still costs one bcrypt comparison,
   so the API can't be used to enumerate registered numbers or emails.
+- **Changing the password** (`POST /auth/password`) checks the current one
+  and is rate limited like login. A wrong current password answers 403, not
+  401, because the clients treat 401 as an expired session and sign out.
+  The new hash is stored and every refresh token of the user is revoked in
+  one transaction (`users.Store.SetPassword`); the caller gets a fresh
+  session, so the device that changed it stays signed in and every other
+  device is signed out within one access-token lifetime (15 min).
+- **Forgotten password** (migration 0010, `internal/passwordreset`) works
+  like signup: `start` takes the number and the new password (hashed at
+  once), the user sends `RESET <code>` from that number, and the app's poll
+  of `complete` stores the password, revokes every session and signs in.
+  Same limits as signup (10 min code, 30 min completion window, 5 wrong
+  codes, 3 starts per number per hour, plus the per-IP auth limiter). A row
+  is created for any valid number, registered or not, so `start` answers
+  the same way and cannot be used to find accounts. The WhatsApp worker
+  checks `RESET <code>` for every sender, linked or not, before anything
+  else; `DAFTAR <code>` is still only checked for unlinked numbers.
 - When the account is created, `internal/auth.Service.afterRegister` (set in
   `cmd/api/main.go`) creates the personal workspace, seeds the 6 default
   categories, creates an IDR account "Kas" and links the signup phone to it

@@ -93,4 +93,8 @@ type Store interface {
 	// enough to remove all of that user's accounts, categories,
 	// transactions, refresh tokens, and receipt-scan audit rows too.
 	Delete(ctx context.Context, id string) error
+	// SetPassword stores a new password hash and, in the same transaction,
+	// revokes every refresh token of the user: a changed or reset password
+	// ends all existing sessions. ErrNotFound if the user does not exist.
+	SetPassword(ctx context.Context, id, passwordHash string) error
 }

@@ -16,6 +16,7 @@ import (
 
 	"catetin-backend/internal/auth"
 	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/passwordreset"
 	"catetin-backend/internal/receipts"
 	"catetin-backend/internal/reports"
 	"catetin-backend/internal/signup"
@@ -74,6 +75,22 @@ func (m *memoryUserStore) GetByID(_ context.Context, id string) (users.User, err
 		return u, nil
 	}
 	return users.User{}, users.ErrNotFound
+}
+
+// SetPassword updates the hash; revoking refresh tokens in the same
+// transaction is the Postgres store's job (its integration test).
+func (m *memoryUserStore) SetPassword(_ context.Context, id, passwordHash string) error {
+	u, ok := m.byID[id]
+	if !ok {
+		return users.ErrNotFound
+	}
+	u.PasswordHash = passwordHash
+	m.byID[id] = u
+	m.byPhone[u.Phone] = u
+	if u.Email != "" {
+		m.byEmail[u.Email] = u
+	}
+	return nil
 }
 
 func (m *memoryUserStore) Delete(_ context.Context, id string) error {
@@ -631,6 +648,10 @@ var testPhotoAttacher ledger.PhotoAttacher
 // tests do not run in parallel.
 var testSignup *signup.Service
 
+// testReset is the password reset service of the most recently built test
+// deps, used like testSignup.
+var testReset *passwordreset.Service
+
 // testSignupNumber is the business WhatsApp number in test deps.
 const testSignupNumber = "+6281100000000"
 
@@ -664,6 +685,7 @@ func buildTestDeps(pinger Pinger, dailyScanLimit int) (Deps, *memoryWorkspaceDB)
 	authService.SetBeforeDeleteAccount(workspaceService.RemoveUserFromAllWorkspaces)
 
 	testSignup = signup.NewService(signup.NewMemoryStore(), authService, userStore, testSignupNumber, time.Now)
+	testReset = passwordreset.NewService(passwordreset.NewMemoryStore(), userStore, authService, testSignupNumber, time.Now)
 
 	scanner := &stubScanner{draft: receipts.Draft{Merchant: "Test Merchant", TotalMinor: 1000, Currency: "IDR", Confidence: 0.9}}
 	receiptService := receipts.NewService(scanner, &memoryScanStore{}, dailyScanLimit)
@@ -672,6 +694,7 @@ func buildTestDeps(pinger Pinger, dailyScanLimit int) (Deps, *memoryWorkspaceDB)
 		Pinger:           pinger,
 		AuthService:      authService,
 		SignupService:    testSignup,
+		PasswordReset:    testReset,
 		TokenIssuer:      tokens,
 		LedgerService:    ledgerService,
 		ReceiptService:   receiptService,
@@ -1620,4 +1643,69 @@ func acceptInvite(router http.Handler, token, inviteID string) *httptest.Respons
 	req.Header.Set("Authorization", "Bearer "+token)
 	router.ServeHTTP(rec, req)
 	return rec
+}
+
+func postJSON(t *testing.T, router http.Handler, path, token string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestRouter_ChangePasswordNeedsTheCurrentOneAndReturnsANewSession(t *testing.T) {
+	router := NewRouter(newTestDeps(fakePinger{}))
+	var reg struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal(signupViaRouter(t, router, "budi@example.com", "Budi Santoso").Body.Bytes(), &reg)
+
+	if rec := postJSON(t, router, "/auth/password", "", map[string]string{"currentPassword": "correct-horse", "newPassword": "battery-staple"}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("without token status = %d, want 401", rec.Code)
+	}
+	if rec := postJSON(t, router, "/auth/password", reg.AccessToken, map[string]string{"currentPassword": "wrong-horse", "newPassword": "battery-staple"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("wrong current password status = %d, want 403, body=%s", rec.Code, rec.Body.String())
+	}
+	rec := postJSON(t, router, "/auth/password", reg.AccessToken, map[string]string{"currentPassword": "correct-horse", "newPassword": "battery-staple"})
+	if rec.Code != http.StatusOK || !bytesContains(rec.Body.Bytes(), "accessToken") {
+		t.Fatalf("change status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := postJSON(t, router, "/auth/login", "", map[string]string{"identifier": phoneFor("budi@example.com"), "password": "battery-staple"}); rec.Code != http.StatusOK {
+		t.Fatalf("login with new password status = %d", rec.Code)
+	}
+}
+
+func TestRouter_PasswordResetOverWhatsAppSetsTheNewPassword(t *testing.T) {
+	router := NewRouter(newTestDeps(fakePinger{}))
+	signupViaRouter(t, router, "budi@example.com", "Budi Santoso")
+	phone := phoneFor("budi@example.com")
+
+	rec := postJSON(t, router, "/auth/password-reset/start", "", map[string]string{"phone": phone, "newPassword": "battery-staple"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("start status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var started struct {
+		ResetID string `json:"resetId"`
+		Secret  string `json:"secret"`
+		Code    string `json:"code"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &started)
+	poll := map[string]string{"resetId": started.ResetID, "secret": started.Secret}
+
+	if rec := postJSON(t, router, "/auth/password-reset/complete", "", poll); rec.Code != http.StatusAccepted {
+		t.Fatalf("complete before WhatsApp status = %d, want 202", rec.Code)
+	}
+	if _, handled, err := testReset.VerifyFromWhatsApp(context.Background(), phone, "RESET "+started.Code); err != nil || !handled {
+		t.Fatalf("VerifyFromWhatsApp handled=%v err=%v", handled, err)
+	}
+	if rec := postJSON(t, router, "/auth/password-reset/complete", "", poll); rec.Code != http.StatusOK || !bytesContains(rec.Body.Bytes(), "accessToken") {
+		t.Fatalf("complete status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := postJSON(t, router, "/auth/login", "", map[string]string{"identifier": phone, "password": "battery-staple"}); rec.Code != http.StatusOK {
+		t.Fatalf("login with new password status = %d", rec.Code)
+	}
 }
