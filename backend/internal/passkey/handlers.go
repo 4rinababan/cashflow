@@ -183,7 +183,7 @@ func FinishLoginHandler(svc *Service) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		auth.WriteAuthResult(w, http.StatusOK, result)
+		auth.WriteAuthResult(w, r, http.StatusOK, result)
 	}
 }
 

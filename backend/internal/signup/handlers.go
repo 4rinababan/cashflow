@@ -70,7 +70,7 @@ func CompleteHandler(svc *Service) http.HandlerFunc {
 		case status == StatusPending:
 			writeJSON(w, http.StatusAccepted, map[string]string{"status": string(StatusPending)})
 		default:
-			auth.WriteAuthResult(w, http.StatusOK, result)
+			auth.WriteAuthResult(w, r, http.StatusOK, result)
 		}
 	}
 }

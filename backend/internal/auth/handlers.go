@@ -34,7 +34,7 @@ type authResponse struct {
 	User                 userResponse `json:"user"`
 	AccessToken          string       `json:"accessToken"`
 	AccessTokenExpiresAt string       `json:"accessTokenExpiresAt"`
-	RefreshToken         string       `json:"refreshToken"`
+	RefreshToken         string       `json:"refreshToken,omitempty"`
 }
 
 func toUserResponse(u users.User) userResponse {
@@ -52,8 +52,16 @@ func toAuthResponse(result AuthResult) authResponse {
 
 // WriteAuthResult writes a successful sign-in in the shared response shape;
 // internal/signup and internal/passkey end their flows with it.
-func WriteAuthResult(w http.ResponseWriter, status int, result AuthResult) {
-	respondJSON(w, status, toAuthResponse(result))
+//
+// For the browser app the refresh token goes into the HttpOnly cookie
+// instead of the body (webcookie.go).
+func WriteAuthResult(w http.ResponseWriter, r *http.Request, status int, result AuthResult) {
+	body := toAuthResponse(result)
+	if isWebClient(r) {
+		setRefreshCookie(w, result.RefreshToken)
+		body.RefreshToken = ""
+	}
+	respondJSON(w, status, body)
 }
 
 // LoginHandler handles POST /auth/login.
@@ -74,7 +82,7 @@ func LoginHandler(svc *Service) http.HandlerFunc {
 			return
 		}
 
-		respondJSON(w, http.StatusOK, toAuthResponse(result))
+		WriteAuthResult(w, r, http.StatusOK, result)
 	}
 }
 
@@ -87,18 +95,27 @@ func RefreshHandler(svc *Service) http.HandlerFunc {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		if req.RefreshToken == "" {
+		token := refreshTokenFrom(r, req.RefreshToken)
+		if token == "" {
+			if isWebClient(r) {
+				// No cookie: this browser simply has no session.
+				respondJSON(w, http.StatusUnauthorized, errorBody("not signed in"))
+				return
+			}
 			respondJSON(w, http.StatusBadRequest, errorBody("refreshToken is required"))
 			return
 		}
 
-		result, err := svc.Refresh(r.Context(), req.RefreshToken)
+		result, err := svc.Refresh(r.Context(), token)
 		if err != nil {
+			if isWebClient(r) {
+				clearRefreshCookie(w)
+			}
 			writeServiceError(w, err)
 			return
 		}
 
-		respondJSON(w, http.StatusOK, toAuthResponse(result))
+		WriteAuthResult(w, r, http.StatusOK, result)
 	}
 }
 
@@ -111,7 +128,15 @@ func LogoutHandler(svc *Service) http.HandlerFunc {
 			return
 		}
 
-		if err := svc.Logout(r.Context(), req.RefreshToken); err != nil {
+		token := refreshTokenFrom(r, req.RefreshToken)
+		if isWebClient(r) {
+			clearRefreshCookie(w)
+			if token == "" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		if err := svc.Logout(r.Context(), token); err != nil {
 			writeServiceError(w, err)
 			return
 		}
