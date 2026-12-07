@@ -30,6 +30,19 @@ services:
           cpus: "1.0"
           memory: 512M
 
+  web:
+    ports: !reset []
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+
   api:
     # Clean WhatsApp worker stop needs ~64 s (cmd/api/main.go); default 10 s
     # would SIGKILL a message mid-processing.

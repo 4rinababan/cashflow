@@ -47,6 +47,15 @@ DELETE /auth/me       Authorization: Bearer <accessToken>                      -
   strings (30 day TTL); only their sha256 hash is stored, and each refresh
   revokes the old one and issues a new one (rotation) — reusing an
   already-rotated token is rejected.
+- **Browser app (cookie mode).** A request with the header
+  `X-Catetin-Client: web` gets the refresh token in a `__Host-catetin_rt`
+  cookie (HttpOnly, Secure, SameSite=Strict, Path=/, 30 days) and **not** in
+  the JSON body; this applies to login, signup complete, passkey login and
+  refresh. `/auth/refresh` and `/auth/logout` then read the token from that
+  cookie and ignore any `refreshToken` in the body, and they read the cookie
+  only when the header is present (a second CSRF guard besides SameSite).
+  A web refresh without the cookie answers 401; logout clears the cookie.
+  Mobile clients send no header and are unaffected (`internal/auth/webcookie.go`).
 - `JWT_SIGNING_KEY` may be blank in `ENV=development` (an ephemeral key is
   generated at startup — logged as a warning, tokens won't survive a restart);
   it is **required** otherwise (`config.Load` fails fast if missing).

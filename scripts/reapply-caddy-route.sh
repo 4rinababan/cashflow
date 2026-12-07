@@ -22,6 +22,8 @@ set -euo pipefail
 
 CADDY_CONTAINER="${CADDY_CONTAINER:-rxtrade-caddy-1}"
 API_CONTAINER="catetin-api-1"
+# Serves catetin.online (the web app); /api and assetlinks go to the API.
+WEB_CONTAINER="catetin-web-1"
 # A dedicated network holding only Caddy and the Catetin API. Never attach
 # Caddy to catetin_default: there the Catetin API carries the compose
 # alias `api`, and the other app's Caddyfile proxies to `api:8080`, so its
@@ -32,9 +34,9 @@ ROUTE_ID="catetin-api"
 ROUTE_FILE="$(dirname "$0")/../catetin-caddy-route.json"
 ADMIN_ROUTES="http://127.0.0.1:2019/config/apps/http/servers/srv0/routes"
 
-for c in "$CADDY_CONTAINER" "$API_CONTAINER"; do
+for c in "$CADDY_CONTAINER" "$API_CONTAINER" "$WEB_CONTAINER"; do
   if ! docker inspect "$c" >/dev/null 2>&1; then
-    echo "Container $c not found — $ROUTE_HOST is not being served." >&2
+    echo "Container $c not found — Catetin is not being served." >&2
     exit 1
   fi
 done
@@ -48,7 +50,7 @@ on_network() {
     | grep -qw "$2"
 }
 
-for c in "$CADDY_CONTAINER" "$API_CONTAINER"; do
+for c in "$CADDY_CONTAINER" "$API_CONTAINER" "$WEB_CONTAINER"; do
   on_network "$c" "$EDGE_NETWORK" || docker network connect "$EDGE_NETWORK" "$c"
 done
 

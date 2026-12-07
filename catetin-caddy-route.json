@@ -1,13 +1,34 @@
 {
   "@id": "catetin-api",
   "match": [
-    {"host": ["api.catetin.online", "api.laburaku.com"]},
-    {"host": ["catetin.online"], "path": ["/.well-known/assetlinks.json"]}
+    {"host": ["api.catetin.online", "api.laburaku.com", "catetin.online"]}
   ],
   "handle": [
     {
-      "handler": "reverse_proxy",
-      "upstreams": [{"dial": "catetin-api-1:8080"}]
+      "handler": "subroute",
+      "routes": [
+        {
+          "match": [{"host": ["api.catetin.online", "api.laburaku.com"]}],
+          "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "catetin-api-1:8080"}]}],
+          "terminal": true
+        },
+        {
+          "match": [{"path": ["/.well-known/assetlinks.json"]}],
+          "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "catetin-api-1:8080"}]}],
+          "terminal": true
+        },
+        {
+          "match": [{"path": ["/api/*"]}],
+          "handle": [
+            {"handler": "rewrite", "strip_path_prefix": "/api"},
+            {"handler": "reverse_proxy", "upstreams": [{"dial": "catetin-api-1:8080"}]}
+          ],
+          "terminal": true
+        },
+        {
+          "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "catetin-web-1:8080"}]}]
+        }
+      ]
     }
   ],
   "terminal": true

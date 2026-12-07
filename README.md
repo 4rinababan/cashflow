@@ -35,11 +35,12 @@ the AI never posts a transaction on its own.
 ```
 catetin/
 ├── backend/     Go API (cmd/, internal/, migrations/)
+├── web/         React web app for catetin.online: landing page + signed-in app (web/README.md)
 ├── mobile/      Flutter app (lib/, test/)
 ├── docs/        roadmap, ADRs, business rules, ops runbooks, store listing
 ├── scripts/     backup.sh / restore.sh (docs/ops/backup-restore.md)
 ├── .github/     CI (build+test on every push — backend and mobile)
-└── docker-compose.yml   Postgres + backend for local dev
+└── docker-compose.yml   Postgres + backend + web for local dev
 ```
 
 ## Quick start (backend)
@@ -66,6 +67,16 @@ Without Docker:
 cd backend
 go run ./cmd/api
 ```
+
+## Quick start (web)
+
+```bash
+cd web
+npm ci
+npm run dev    # http://localhost:5173; /api is proxied to the backend on :8080
+```
+
+See [`web/README.md`](web/README.md) for how sign-in works in the browser.
 
 ## Quick start (mobile)
 

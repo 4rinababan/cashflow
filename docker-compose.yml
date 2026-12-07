@@ -72,5 +72,14 @@ services:
     ports:
       - "${PORT:-8080}:8080"
 
+  # The web app (landing + signed-in app) as static files. It calls the API
+  # at /api on its own origin; in production the shared Caddy routes that.
+  web:
+    build:
+      context: ./web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8081}:8080"
+
 volumes:
   catetin-pgdata:

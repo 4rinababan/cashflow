@@ -101,7 +101,7 @@ make this work, both deliberately *not* touching anything that belongs to
 the `rxtrade` project:
 
 1. A dedicated Docker network, `catetin_edge`, holds only
-   `rxtrade-caddy-1` and `catetin-api-1` (`docker network connect`, which
+   `rxtrade-caddy-1`, `catetin-api-1` and `catetin-web-1` (`docker network connect`, which
    adds no compose service alias). Safe, reversible
    (`docker network disconnect catetin_edge rxtrade-caddy-1`), does not
    restart the container or touch its files.
@@ -111,11 +111,18 @@ the `rxtrade` project:
      and rxtrade's MT5 EA and vps-agent requests got 404s from Catetin.
      The reapply script now refuses (and detaches) if `api` inside Caddy
      could resolve to Catetin.
-2. A route with Caddy id `catetin-api` for `api.catetin.online`,
-   `api.laburaku.com` and the single path
-   `catetin.online/.well-known/assetlinks.json` (needed for passkeys, see
-   below) `→ reverse_proxy catetin-api-1:8080`
-   (`catetin-caddy-route.json`) is added to Caddy's **running** config via
+2. A route with Caddy id `catetin-api` (`catetin-caddy-route.json`) for
+   three hosts, split by a subroute:
+   - `api.catetin.online`, `api.laburaku.com` → `catetin-api-1:8080`;
+   - `catetin.online/.well-known/assetlinks.json` (passkeys, see below) →
+     `catetin-api-1:8080`;
+   - `catetin.online/api/*` → strip `/api`, then `catetin-api-1:8080` (the web
+     app's own-origin API, so no CORS);
+   - everything else on `catetin.online` → `catetin-web-1:8080`, the web app
+     (`web/`, static files on an unprivileged nginx: read-only, no
+     capabilities, 64 MB limit, no published port).
+
+   It is added to Caddy's **running** config via
    its admin API (`http://127.0.0.1:2019`, reachable only inside the
    container's network namespace — the script runs a throwaway
    `curlimages/curl` container with `--network container:rxtrade-caddy-1`,
