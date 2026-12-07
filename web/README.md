@@ -22,6 +22,18 @@ Query, Tailwind. Online only; offline use is the Android app's job.
   `passkeysApi`) through TanStack Query. `src/api/http.ts` owns the base
   path, the bearer header, one shared refresh on 401, and error mapping.
   Every response is parsed with zod (`src/api/schemas.ts`).
+- Broadcasts from the admin (`src/pages/app/broadcasts.tsx`): a bell with an
+  unread count in the header, the inbox at `/app/notifikasi`, and a popup for
+  the newest unread one once per app load. Button links go through
+  `ctaTarget` in `src/api/notifications.ts`: `/app/...` stays in the app,
+  `https://` opens a new tab with `noopener`, anything else is dropped.
+- Web Push (`src/lib/push.ts`, `public/sw.js`): the user turns it on in
+  Profil. The service worker only shows notifications and opens
+  `/app/notifikasi` on click; it caches nothing. nginx serves `/sw.js` with
+  `no-cache` so a new version is picked up at once.
+- The splash (`src/components/Splash.tsx`) shows the Ryuga Solusindo logo,
+  then Catetin, once per browser session; a tap skips it and "reduce motion"
+  turns the light sweep off.
 - Passkeys use the browser's WebAuthn API (`src/lib/webauthn.ts`). The
   backend's RP ID is `catetin.online` and `WEBAUTHN_ORIGINS` must include
   `https://catetin.online`.

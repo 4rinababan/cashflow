@@ -233,6 +233,49 @@ x-axis stays continuous. This package reads `internal/ledger`'s tables
 directly (`transactions`, `categories`) — it owns no tables and no migration
 of its own.
 
+## Broadcasts and Web Push (migration 0009)
+
+Admins write announcements at `/admin/broadcasts` (see the ops doc). Users
+read them through these routes:
+
+```
+GET  /notifications               -> {notifications: [{id, title, body, imageUrl, ctaLabel, ctaUrl, sentAt, read}], unread}
+GET  /notifications/popup         -> the newest unread one, or 204
+POST /notifications/{id}/read     -> 204 (404 if the caller cannot see it)
+POST /notifications/read-all      -> 204
+GET  /broadcast-images/{id}       -> the image of a sent broadcast (public, no token)
+GET  /push/web/key                -> {publicKey} (VAPID), or 503 when Web Push is off
+POST /push/web/subscriptions      -> 204; body is the browser's PushSubscription JSON
+DELETE /push/web/subscriptions    -> 204; body {endpoint}, removes only the caller's own
+```
+
+All but the image and the key need `Authorization: Bearer <accessToken>`.
+
+A user sees a broadcast when it is sent, not expired, and either it went
+to everyone and was sent after the user signed up, or the user is one of its
+recipients. A draft is invisible. The list holds the 50 newest.
+
+Images are re-encoded on upload (JPEG or PNG only, at most 2 MB and 4096 px
+a side) and stored in Postgres. The image URL is public on purpose: the
+phone's notification shade and `<img>` tags fetch it without a token. Only
+images of sent broadcasts are served, under a random UUID.
+
+Web Push (`internal/webpush`) uses only the standard library: RFC 8291
+`aes128gcm` encryption and a VAPID (RFC 8292) ES256 token. Push endpoints are
+limited to known push services (FCM, Mozilla, Apple, Windows), https on port
+443, and redirects are not followed. A subscription the push service reports
+as gone (404/410) is deleted. Sending runs in the background with 8 workers;
+shutdown waits for it.
+
+Web Push is on only when all three of `VAPID_PUBLIC_KEY`,
+`VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` are set; setting only some is a
+startup error. Make a key pair with `go run ./cmd/vapidkeys`. The private key
+is a secret. Without the keys, broadcasts still appear in the apps; only the
+push to closed browsers is skipped.
+
+Android push (FCM) is not built yet: the mobile app shows broadcasts as a
+popup and an inbox when it opens.
+
 ## Ops & hardening (Phase 7)
 
 ```

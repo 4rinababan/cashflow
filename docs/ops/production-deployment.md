@@ -384,6 +384,29 @@ More pages, linked from the bar at the top of every admin page:
   `ai_usage` row (`channel = 'app'`) since this page was added; scans before
   that exist only in `receipt_scans` and do not show here.
 
+- `/admin/broadcasts`: announcements for users (a new feature, a
+  campaign). Each has a title, text, an optional image, an optional button
+  (an `https://` link or an app path such as `/app/laporan`), an optional
+  last day, and an audience: everyone, or a list of phone numbers. Saving
+  makes a draft with a preview of the popup; **Kirim sekarang** sends it. A sent
+  broadcast cannot be edited, only deleted. "Everyone" means users who
+  already had an account when it was sent.
+
+  Users see it as a popup the next time they open the web or Android app,
+  and in the bell menu (Notifikasi). Browsers where the user turned on
+  notifications (Profil, "Notifikasi di perangkat ini") also get a Web Push
+  notification, even with the site closed. That part needs VAPID keys:
+
+  ```bash
+  cd ~/catetin/backend && go run ./cmd/vapidkeys
+  # Copy the three VAPID_* lines into .env yourself. Change VAPID_SUBJECT to
+  # a real contact address (mailto:...). Never share or commit the private key.
+  ```
+
+  Then redeploy. Without the keys, everything works except the push to
+  closed browsers. Android push (FCM) is a later step and needs a Firebase
+  project.
+
 All admin routes share a per-IP limit of 20 requests a minute (burst 20),
 checked before the password, so Basic Auth cannot be guessed quickly. Every
 admin response carries a strict CSP, `X-Frame-Options: DENY` and
