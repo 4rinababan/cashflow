@@ -281,9 +281,11 @@ var whatsappTemplate = template.Must(template.New("whatsapp").Parse(`<!doctype h
   td { padding:6px 8px; border-bottom:1px solid #2a332c; } .empty { color:#93a397; }
   .flash { padding:10px 14px; border-radius:8px; background:#1f3a30; margin-bottom:16px; } .flash.err { background:#4a2a24; }
   input, select, button { font:inherit; padding:6px 10px; margin:2px 6px 2px 0; } form.inline { display:inline; }
+  ` + adminNavStyle + `
 </style>
 </head>
 <body>
+` + adminNav + `
 <h1>WhatsApp — nomor terdaftar</h1>
 {{if .Flash}}<div class="flash{{if .FlashErr}} err{{end}}">{{.Flash}}</div>{{end}}
 

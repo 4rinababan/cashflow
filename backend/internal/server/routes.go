@@ -145,9 +145,19 @@ func NewRouter(deps Deps) http.Handler {
 	// deployment that hasn't set ADMIN_USER/ADMIN_PASSWORD doesn't
 	// accidentally serve it wide open under a guessable path.
 	if deps.AdminService != nil && deps.AdminUser != "" && deps.AdminPassword != "" {
-		requireAdmin := admin.RequireBasicAuth(deps.AdminUser, deps.AdminPassword)
+		// Its own per-IP limit (20/min sustained, burst 20), checked before the
+		// password, so Basic Auth cannot be guessed at the general 10/sec rate.
+		// Every admin response, 401 and 429 included, gets the admin headers.
+		adminLimiter := newIPRateLimiter(rate.Limit(20.0/60.0), 20)
+		basicAuth := admin.RequireBasicAuth(deps.AdminUser, deps.AdminPassword)
+		requireAdmin := func(h http.Handler) http.Handler {
+			return admin.SecureHeaders(withRateLimit(adminLimiter, ips, basicAuth(h)))
+		}
 		mux.Handle("GET /admin", requireAdmin(admin.DashboardHandler(deps.AdminService)))
 		mux.Handle("GET /admin/api/stats", requireAdmin(admin.StatsAPIHandler(deps.AdminService)))
+		mux.Handle("GET /admin/users", requireAdmin(admin.UsersPage(deps.AdminService)))
+		mux.Handle("GET /admin/users/{id}", requireAdmin(admin.UserDetailPage(deps.AdminService)))
+		mux.Handle("GET /admin/ai", requireAdmin(admin.AIPage(deps.AdminService)))
 		if h := deps.WhatsAppAdmin; h != nil {
 			mux.Handle("GET /admin/whatsapp", requireAdmin(h.Page()))
 			mux.Handle("POST /admin/whatsapp/links", requireAdmin(h.CreateLink()))

@@ -33,6 +33,9 @@ type Draft struct {
 	// ReceiptPhotoID is set only when the scanned photo was stored for the app
 	// to attach to the transaction it creates; empty otherwise.
 	ReceiptPhotoID string
+	// Provider names the AI provider/model that read the receipt, for the
+	// ai_usage audit row. Never sent to the app.
+	Provider string
 }
 
 // photoSource is the receiptstore source label for photos scanned in the app.
@@ -59,14 +62,20 @@ const (
 	ScanStatusFailed ScanStatus = "failed"
 )
 
-// ScanRecord is one audit-log row.
+// providerNone is the ai_usage provider for a scan no provider answered.
+const providerNone = "none"
+
+// ScanRecord is one audit-log row. Provider is the AI provider that served
+// the scan, or providerNone when it failed.
 type ScanRecord struct {
 	UserID    string
 	Status    ScanStatus
 	ErrorCode string
+	Provider  string
 }
 
-// ScanStore persists the audit log used to enforce the per-user daily limit.
+// ScanStore persists the audit log used to enforce the per-user daily limit
+// (and, in Postgres, the shared ai_usage row the admin dashboard reads).
 type ScanStore interface {
 	CountSince(ctx context.Context, userID string, since time.Time) (int, error)
 	Record(ctx context.Context, r ScanRecord) error

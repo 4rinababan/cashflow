@@ -62,7 +62,12 @@ func (s *AIScanner) Scan(ctx context.Context, image []byte, mimeType string) (Dr
 	if err := json.Unmarshal([]byte(ai.ExtractJSON(resp.Content)), &extracted); err != nil {
 		return Draft{}, fmt.Errorf("parse extracted JSON: %w", err)
 	}
-	return extracted.toDraft(), nil
+	draft := extracted.toDraft()
+	draft.Provider = resp.Provider
+	if draft.Provider == "" {
+		draft.Provider = "unknown"
+	}
+	return draft, nil
 }
 
 // ----- the extraction prompt and its parsed JSON shape -----

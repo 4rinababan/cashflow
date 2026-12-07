@@ -56,6 +56,9 @@ func TestAIScanner_Scan_SendsTheExpectedRequestAndParsesTheJSONReply(t *testing.
 	if msgs[0].Text != receiptSystemPrompt {
 		t.Errorf("system message is not the receipt prompt")
 	}
+	if draft.Provider != "fake" {
+		t.Errorf("Provider = %q, want the chat's serving provider", draft.Provider)
+	}
 	if draft.Merchant != "Warung Bu Tini" {
 		t.Errorf("Merchant = %q", draft.Merchant)
 	}

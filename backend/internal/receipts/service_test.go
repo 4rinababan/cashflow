@@ -97,8 +97,8 @@ func TestService_Scan_RecordsAFailureAndReturnsTheGenericErrorOnScannerFailure(t
 	if !errors.Is(err, ErrScanFailed) {
 		t.Errorf("error = %v, want the generic ErrScanFailed (never leak the provider error to the caller)", err)
 	}
-	if len(store.records) != 1 || store.records[0].Status != ScanStatusFailed {
-		t.Errorf("records = %+v, want exactly one failed record", store.records)
+	if len(store.records) != 1 || store.records[0].Status != ScanStatusFailed || store.records[0].Provider != providerNone {
+		t.Errorf("records = %+v, want exactly one failed record with provider %q", store.records, providerNone)
 	}
 }
 
@@ -113,7 +113,7 @@ func TestService_Scan_NotConfiguredIsReturnedAsIs(t *testing.T) {
 }
 
 func TestService_Scan_RecordsSuccessAndReturnsTheDraft(t *testing.T) {
-	want := Draft{Merchant: "Warung Bu Tini", TotalMinor: 5000000, Currency: "IDR", Confidence: 0.9}
+	want := Draft{Merchant: "Warung Bu Tini", TotalMinor: 5000000, Currency: "IDR", Confidence: 0.9, Provider: "workers-ai/llama-vision"}
 	scanner := &fakeScanner{draft: want}
 	store := &memoryScanStore{}
 	svc := NewService(scanner, store, 10)
@@ -125,8 +125,8 @@ func TestService_Scan_RecordsSuccessAndReturnsTheDraft(t *testing.T) {
 	if got.Merchant != want.Merchant || got.TotalMinor != want.TotalMinor {
 		t.Errorf("draft = %+v, want %+v", got, want)
 	}
-	if len(store.records) != 1 || store.records[0].Status != ScanStatusOK {
-		t.Errorf("records = %+v, want exactly one ok record", store.records)
+	if len(store.records) != 1 || store.records[0].Status != ScanStatusOK || store.records[0].Provider != want.Provider {
+		t.Errorf("records = %+v, want exactly one ok record naming the provider", store.records)
 	}
 }
 

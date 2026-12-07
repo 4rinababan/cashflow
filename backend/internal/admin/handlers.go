@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"net/http"
 	"strings"
 )
@@ -26,7 +27,7 @@ func DashboardHandler(svc *Service) http.HandlerFunc {
 
 		cfStats, err := svc.CatetinStats(ctx)
 		if err != nil {
-			http.Error(w, "failed to load Catetin stats: "+err.Error(), http.StatusInternalServerError)
+			serverError(w, "catetin stats", err)
 			return
 		}
 		gwStats, err := svc.GaweanStats(ctx)
@@ -51,7 +52,7 @@ func DashboardHandler(svc *Service) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := dashboardTemplate.Execute(w, data); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			slog.Error("admin: render dashboard", "error", err)
 		}
 	}
 }
@@ -63,9 +64,10 @@ func StatsAPIHandler(svc *Service) http.HandlerFunc {
 		ctx := r.Context()
 		cfStats, err := svc.CatetinStats(ctx)
 		if err != nil {
+			slog.Error("admin: catetin stats", "error", err)
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "internal error"})
 			return
 		}
 		gwStats, _ := svc.GaweanStats(ctx)
@@ -149,9 +151,11 @@ var dashboardTemplate = template.Must(template.New("dashboard").Parse(`<!doctype
   td.app { white-space: nowrap; font-family: ui-monospace, monospace; }
   td.msg { font-family: ui-monospace, monospace; font-size: 0.78rem; color: var(--danger); white-space: pre-wrap; word-break: break-word; }
   td.ts { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+  ` + adminNavStyle + `
 </style>
 </head>
 <body>
+  ` + adminNav + `
   <h1>Catetin — Admin dashboard</h1>
   <p class="sub">Internal only. Not linked from any public page.</p>
 

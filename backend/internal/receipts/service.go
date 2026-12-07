@@ -80,14 +80,14 @@ func (s *Service) Scan(ctx context.Context, userID, workspaceID string, image []
 		if !errors.Is(scanErr, ErrNotConfigured) {
 			slog.Error("receipt scan failed", "user_id", userID, "error", scanErr)
 		}
-		_ = s.store.Record(ctx, ScanRecord{UserID: userID, Status: ScanStatusFailed, ErrorCode: classifyError(scanErr)})
+		_ = s.store.Record(ctx, ScanRecord{UserID: userID, Status: ScanStatusFailed, ErrorCode: classifyError(scanErr), Provider: providerNone})
 		if errors.Is(scanErr, ErrNotConfigured) {
 			return Draft{}, ErrNotConfigured
 		}
 		return Draft{}, ErrScanFailed
 	}
 
-	if err := s.store.Record(ctx, ScanRecord{UserID: userID, Status: ScanStatusOK}); err != nil {
+	if err := s.store.Record(ctx, ScanRecord{UserID: userID, Status: ScanStatusOK, Provider: draft.Provider}); err != nil {
 		return Draft{}, err
 	}
 

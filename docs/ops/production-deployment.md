@@ -367,6 +367,31 @@ isn't even registered if either is unset — see `internal/admin`). Shows:
 Same numbers as plain JSON at `GET /admin/api/stats`, for anything that'd
 rather poll than read HTML.
 
+More pages, linked from the bar at the top of every admin page:
+
+- `/admin/users`: every user, newest first, 50 per page. Search by name,
+  email or phone (a local `0812...` number matches the stored `+62812...`).
+  Columns: signup date, last active (latest transaction, AI call or sign-in),
+  transactions created, workspaces, AI calls in 30 days, WhatsApp link,
+  passkeys. Phones are masked here (`+62812****0000`).
+- `/admin/users/{id}`: one user in full: phone and email, workspaces with
+  role, AI calls in 30 days by channel, active sessions, passkeys and
+  WhatsApp numbers. Read only; there are no actions on users.
+- `/admin/ai`: every AI call in `ai_usage` over the last 30 Asia/Jakarta
+  days: today's totals, a per-day chart and table split by app and WhatsApp,
+  calls and failure rate per provider/model (`none` means no provider
+  answered), and the 20 heaviest users. Receipt scans from the app write an
+  `ai_usage` row (`channel = 'app'`) since this page was added; scans before
+  that exist only in `receipt_scans` and do not show here.
+
+All admin routes share a per-IP limit of 20 requests a minute (burst 20),
+checked before the password, so Basic Auth cannot be guessed quickly. Every
+admin response carries a strict CSP, `X-Frame-Options: DENY` and
+`Cache-Control: no-store`. Database errors are logged and answered with a
+generic 500. Use `api.catetin.online/admin`; the copy reachable under
+`catetin.online/api/admin` cannot submit the WhatsApp forms because the
+CSRF cookie is scoped to `/admin`.
+
 ### Error-log scraping + email digests
 
 `scripts/log-watch.py` runs every 5 minutes via cron:
