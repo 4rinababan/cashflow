@@ -25,14 +25,20 @@ migrations/          *.up.sql applied in filename order; *.down.sql kept for a
                       runner does not execute them automatically
 ```
 
-## Auth (Phase 2)
+## Auth (Phase 2; phone signup since migration 0008)
 
 ```
-POST /auth/register   {email, password, displayName} -> 201 {user, accessToken, accessTokenExpiresAt, refreshToken}
-POST /auth/login      {email, password}               -> 200 same shape
+POST /auth/signup/start    {phone, displayName, password, email?}
+                           -> 201 {signupId, secret, code, waLink, expiresAt}
+POST /auth/signup/complete {signupId, secret}
+                           -> 202 {status:"pending"} until the number is verified
+                           -> 200 {user, accessToken, accessTokenExpiresAt, refreshToken}, exactly once
+                           -> 410 expired, 404 unknown signup or wrong secret
+POST /auth/login      {identifier, password}          -> 200 same shape (identifier = phone or email;
+                                                          legacy {email, password} still accepted)
 POST /auth/refresh    {refreshToken}                  -> 200 same shape; rotates the token (the old one stops working)
 POST /auth/logout     {refreshToken}, needs Authorization: Bearer <accessToken> -> 204
-GET  /auth/me         Authorization: Bearer <accessToken>                      -> 200 {id, email, displayName}
+GET  /auth/me         Authorization: Bearer <accessToken>                      -> 200 {id, phone, email, displayName}
 DELETE /auth/me       Authorization: Bearer <accessToken>                      -> 204 (Phase 8: permanently deletes the
                                                                                         account and everything it owns)
 ```
@@ -44,13 +50,35 @@ DELETE /auth/me       Authorization: Bearer <accessToken>                      -
 - `JWT_SIGNING_KEY` may be blank in `ENV=development` (an ephemeral key is
   generated at startup — logged as a warning, tokens won't survive a restart);
   it is **required** otherwise (`config.Load` fails fast if missing).
-- Login and registration failures return the same generic error
-  (`invalid email or password` / wrong password vs. unknown email are
-  indistinguishable) so the API can't be used to enumerate registered emails.
-- On successful registration, `internal/auth.Service.afterRegister` (set in
-  `cmd/api/main.go`) calls into `internal/ledger` to seed the new user's 6
-  default categories — auth never imports ledger directly, keeping the
-  dependency one-way.
+- The phone number (E.164) is the account's identity. Signup proves it over
+  WhatsApp: the app shows `waLink` (`https://wa.me/<SIGNUP_WHATSAPP_NUMBER>?text=DAFTAR+<code>`),
+  the user sends that message, and the WhatsApp worker matches the signed
+  webhook's sender and code (`internal/signup`). The app polls `complete`
+  with the `secret` it alone received. Code valid 10 min, completion window
+  30 min, 5 wrong codes lock the request, 3 starts per phone per hour.
+  Without `SIGNUP_WHATSAPP_NUMBER`, `start` answers 503. Email is optional
+  and unverified; the password stays required.
+- Login failures return the same generic error (`invalid phone/email or
+  password`), and an unknown identifier still costs one bcrypt comparison,
+  so the API can't be used to enumerate registered numbers or emails.
+- When the account is created, `internal/auth.Service.afterRegister` (set in
+  `cmd/api/main.go`) creates the personal workspace, seeds the 6 default
+  categories, creates an IDR account "Kas" and links the signup phone to it
+  as an active WhatsApp number — auth never imports ledger directly, keeping
+  the dependency one-way.
+
+## Workspace invites (by phone)
+
+```
+POST /workspaces/{id}/invites          {phone}  owner only -> 201 {id, workspaceId, phone, expiresAt, createdAt}
+GET  /workspaces/invites                         -> 200 {invites: [{id, workspaceId, workspaceName, phone, ...}]}
+POST /workspaces/invites/{inviteId}/accept       -> 200 workspace (400 if invalid, expired, used,
+                                                    or not addressed to the caller's phone)
+```
+
+An invite is addressed to a phone number and waits up to 7 days for whoever
+signs in with that number; nothing is sent to the invitee, the app lists it.
+Re-inviting the same number extends the open invite instead of adding one.
 - `DELETE /auth/me` (Phase 8) deletes the `users` row; every other table
   (`accounts`, `categories`, `transactions`, `refresh_tokens`,
   `receipt_scans`) has an `ON DELETE CASCADE` FK back to it, so one delete
@@ -140,13 +168,17 @@ Design and decisions: `docs/adr/0003-whatsapp-channel.md`; ops steps:
   2xx; a background worker does the AI and ledger work. Route is not
   registered (404) when `KIRIMDEV_API_KEY` is empty; a partial KirimDev
   config fails startup.
-- Admin registers numbers at `/admin/whatsapp` (Basic Auth); the user
-  activates it by sending `DAFTAR` from that number within 24 h.
+- A number used to sign up is linked automatically (active). For other
+  numbers the admin registers them at `/admin/whatsapp` (Basic Auth, user
+  found by phone or email); the user activates it by sending `DAFTAR` from
+  that number within 24 h.
+- A number with no link that sends `DAFTAR <6 digits>` is checked against
+  pending app signups before the "not registered" reply.
 - `GET /workspaces/{id}/transactions/{id}/receipt` returns a 5-minute
   presigned URL for the stored photo (404 when R2 is not configured or the
   transaction has no photo). `POST /receipts/scan` also stores the photo when
   given a `workspaceId`.
-- Config: `KIRIMDEV_*`, `WORKERS_AI_*`, `R2_*`, `WA_AUTOPOST_MIN_CONFIDENCE`
+- Config: `KIRIMDEV_*`, `SIGNUP_WHATSAPP_NUMBER`, `WORKERS_AI_*`, `R2_*`, `WA_AUTOPOST_MIN_CONFIDENCE`
   (0.8), `WA_DAILY_TEXT_LIMIT` (50), `WA_DAILY_PHOTO_LIMIT` (10); see
   `../env.example`. All secrets come from env only.
 - Photo sweep: in-process, every 10 minutes (`cmd/api/main.go`).
@@ -181,7 +213,7 @@ GET /metrics   -> Prometheus text format: catetin_http_requests_total{method,rou
 ```
 
 - **Rate limiting** (`internal/server/ratelimit.go`): a strict per-IP limiter
-  (2/min sustained, burst 5) on `POST /auth/register` and `POST /auth/login`
+  (2/min sustained, burst 5) on `POST /auth/signup/start` and `POST /auth/login`
   specifically — the two endpoints credential-stuffing/signup-spam bots
   target — plus a much looser one (10/s, burst 20) across every route as a
   general backstop. In-memory, per-instance; if this ever runs behind more

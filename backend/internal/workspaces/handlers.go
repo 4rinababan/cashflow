@@ -25,7 +25,8 @@ func toWorkspaceResponse(w Workspace, role Role) workspaceResponse {
 
 type memberResponse struct {
 	UserID      string `json:"userId"`
-	Email       string `json:"email"`
+	Phone       string `json:"phone"`
+	Email       string `json:"email,omitempty"`
 	DisplayName string `json:"displayName"`
 	Role        string `json:"role"`
 	CreatedAt   string `json:"createdAt"`
@@ -34,6 +35,7 @@ type memberResponse struct {
 func toMemberResponse(m MemberWithUser) memberResponse {
 	return memberResponse{
 		UserID:      m.UserID,
+		Phone:       m.Phone,
 		Email:       m.Email,
 		DisplayName: m.DisplayName,
 		Role:        string(m.Role),
@@ -163,11 +165,31 @@ func RemoveMemberHandler(svc *Service) http.HandlerFunc {
 }
 
 type inviteRequest struct {
-	Email string `json:"email"`
+	Phone string `json:"phone"`
 }
 
-// InviteMemberHandler handles POST /workspaces/{id}/invites. Owner-only;
-// emails the invite (internal/mail).
+type inviteResponse struct {
+	ID            string `json:"id"`
+	WorkspaceID   string `json:"workspaceId"`
+	WorkspaceName string `json:"workspaceName,omitempty"`
+	Phone         string `json:"phone"`
+	ExpiresAt     string `json:"expiresAt"`
+	CreatedAt     string `json:"createdAt"`
+}
+
+func toInviteResponse(i Invite) inviteResponse {
+	return inviteResponse{
+		ID:            i.ID,
+		WorkspaceID:   i.WorkspaceID,
+		WorkspaceName: i.WorkspaceName,
+		Phone:         i.Phone,
+		ExpiresAt:     i.ExpiresAt.UTC().Format(time.RFC3339),
+		CreatedAt:     i.CreatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+// InviteMemberHandler handles POST /workspaces/{id}/invites {phone}.
+// Owner-only. The invitee sees it in the app under GET /workspaces/invites.
 func InviteMemberHandler(svc *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID, ok := requireUserID(w, r)
@@ -178,37 +200,51 @@ func InviteMemberHandler(svc *Service) http.HandlerFunc {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		if req.Email == "" {
-			respondJSON(w, http.StatusBadRequest, errorBody("email is required"))
+		if req.Phone == "" {
+			respondJSON(w, http.StatusBadRequest, errorBody("phone is required"))
 			return
 		}
 
-		if err := svc.InviteMember(r.Context(), r.PathValue("id"), userID, req.Email); err != nil {
+		inv, err := svc.InviteMember(r.Context(), r.PathValue("id"), userID, req.Phone)
+		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
-		w.WriteHeader(http.StatusAccepted)
+		respondJSON(w, http.StatusCreated, toInviteResponse(inv))
 	}
 }
 
-type acceptInviteRequest struct {
-	Token string `json:"token"`
+// ListMyInvitesHandler handles GET /workspaces/invites: the pending invites
+// addressed to the caller's phone.
+func ListMyInvitesHandler(svc *Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := requireUserID(w, r)
+		if !ok {
+			return
+		}
+		invites, err := svc.ListMyInvites(r.Context(), userID)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		out := make([]inviteResponse, 0, len(invites))
+		for _, i := range invites {
+			out = append(out, toInviteResponse(i))
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"invites": out})
+	}
 }
 
-// AcceptInviteHandler handles POST /workspaces/invites/accept. Any
-// authenticated user; joins them to the invite's workspace as a Member.
+// AcceptInviteHandler handles POST /workspaces/invites/{inviteId}/accept.
+// Any authenticated user whose phone the invite is addressed to; joins them
+// to the invite's workspace as a Member.
 func AcceptInviteHandler(svc *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID, ok := requireUserID(w, r)
 		if !ok {
 			return
 		}
-		var req acceptInviteRequest
-		if !decodeJSON(w, r, &req) {
-			return
-		}
-
-		workspace, err := svc.AcceptInvite(r.Context(), req.Token, userID)
+		workspace, err := svc.AcceptInvite(r.Context(), r.PathValue("inviteId"), userID)
 		if err != nil {
 			writeServiceError(w, err)
 			return

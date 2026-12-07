@@ -7,15 +7,12 @@ import (
 	"catetin-backend/internal/users"
 )
 
-type registerRequest struct {
-	Email       string `json:"email"`
-	Password    string `json:"password"`
-	DisplayName string `json:"displayName"`
-}
-
+// loginRequest takes the phone number or email in identifier. email is the
+// field older app builds sent and is still read when identifier is empty.
 type loginRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Identifier string `json:"identifier"`
+	Email      string `json:"email"`
+	Password   string `json:"password"`
 }
 
 type refreshRequest struct {
@@ -28,6 +25,7 @@ type logoutRequest struct {
 
 type userResponse struct {
 	ID          string `json:"id"`
+	Phone       string `json:"phone"`
 	Email       string `json:"email"`
 	DisplayName string `json:"displayName"`
 }
@@ -40,7 +38,7 @@ type authResponse struct {
 }
 
 func toUserResponse(u users.User) userResponse {
-	return userResponse{ID: u.ID, Email: u.Email, DisplayName: u.DisplayName}
+	return userResponse{ID: u.ID, Phone: u.Phone, Email: u.Email, DisplayName: u.DisplayName}
 }
 
 func toAuthResponse(result AuthResult) authResponse {
@@ -52,22 +50,10 @@ func toAuthResponse(result AuthResult) authResponse {
 	}
 }
 
-// RegisterHandler handles POST /auth/register: create a user and sign them in.
-func RegisterHandler(svc *Service) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var req registerRequest
-		if !decodeJSON(w, r, &req) {
-			return
-		}
-
-		result, err := svc.Register(r.Context(), req.Email, req.Password, req.DisplayName)
-		if err != nil {
-			writeServiceError(w, err)
-			return
-		}
-
-		respondJSON(w, http.StatusCreated, toAuthResponse(result))
-	}
+// WriteAuthResult writes a successful sign-in in the shared response shape;
+// internal/signup and internal/passkey end their flows with it.
+func WriteAuthResult(w http.ResponseWriter, status int, result AuthResult) {
+	respondJSON(w, status, toAuthResponse(result))
 }
 
 // LoginHandler handles POST /auth/login.
@@ -78,7 +64,11 @@ func LoginHandler(svc *Service) http.HandlerFunc {
 			return
 		}
 
-		result, err := svc.Login(r.Context(), req.Email, req.Password)
+		identifier := req.Identifier
+		if identifier == "" {
+			identifier = req.Email
+		}
+		result, err := svc.Login(r.Context(), identifier, req.Password)
 		if err != nil {
 			writeServiceError(w, err)
 			return

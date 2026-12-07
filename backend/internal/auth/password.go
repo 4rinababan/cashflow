@@ -30,3 +30,8 @@ func ValidatePassword(password string) error {
 	}
 	return nil
 }
+
+// dummyPasswordHash is checked against on a login for an unknown account, so
+// that path costs one bcrypt comparison like a real one. A fixed value is
+// fine: nothing can log in with it, there is no user row behind it.
+const dummyPasswordHash = "$2a$12$ooNh373wejSZmmNjDwvgEOXT0Q9EJobYpEQEktj1M4pwfyuHRu4qe"

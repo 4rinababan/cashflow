@@ -40,7 +40,7 @@ func TestPostgresSessionStore_Integration(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	var userID, wsID, accID, linkID string
-	must(pool.QueryRow(ctx, `INSERT INTO users (email, password_hash, display_name) VALUES ('it-wa-sessions@example.com', 'x', 'Budi') RETURNING id`).Scan(&userID))
+	must(pool.QueryRow(ctx, `INSERT INTO users (phone_e164, email, password_hash, display_name) VALUES ('+6281299920004', 'it-wa-sessions@example.com', 'x', 'Budi') RETURNING id`).Scan(&userID))
 	must(pool.QueryRow(ctx, `INSERT INTO workspaces (name) VALUES ('it-wa-sessions') RETURNING id`).Scan(&wsID))
 	must(pool.QueryRow(ctx, `INSERT INTO accounts (workspace_id, created_by_user_id, name, currency) VALUES ($1, $2, 'Kas', 'IDR') RETURNING id`, wsID, userID).Scan(&accID))
 	must(pool.QueryRow(ctx, `INSERT INTO whatsapp_links (phone_e164, user_id, workspace_id, default_account_id, status) VALUES ('+6281200000099', $1, $2, $3, 'active') RETURNING id`, userID, wsID, accID).Scan(&linkID))

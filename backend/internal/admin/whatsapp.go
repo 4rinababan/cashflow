@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"catetin-backend/internal/ledger"
-	"catetin-backend/internal/users"
 	"catetin-backend/internal/whatsapp"
 	"catetin-backend/internal/workspaces"
 )
@@ -28,7 +27,7 @@ const (
 // WhatsAppLinks is the part of whatsapp.LinkService the page drives.
 type WhatsAppLinks interface {
 	List(ctx context.Context) ([]whatsapp.Link, error)
-	Register(ctx context.Context, rawPhone, userEmail, workspaceID, defaultAccountID string) (whatsapp.Link, error)
+	Register(ctx context.Context, rawPhone, userIdent, workspaceID, defaultAccountID string) (whatsapp.Link, error)
 	Renew(ctx context.Context, linkID string) error
 	Deactivate(ctx context.Context, linkID string) error
 }
@@ -68,7 +67,7 @@ var flashMessages = map[string]string{
 	"deactivated":     "Link dinonaktifkan.",
 	"invalid_phone":   "Nomor telepon tidak valid.",
 	"phone_taken":     "Nomor sudah terhubung.",
-	"unknown_user":    "Email pengguna tidak ditemukan.",
+	"unknown_user":    "Pengguna tidak ditemukan (cek nomor HP atau email).",
 	"not_member":      "Pengguna bukan anggota workspace itu.",
 	"invalid_account": "Akun tidak valid atau diarsipkan.",
 	"bad_request":     "Isian tidak valid.",
@@ -82,7 +81,7 @@ var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 
 type linkRow struct {
 	whatsapp.Link
-	UserEmail string
+	UserLabel string
 }
 
 type accountOption struct{ Value, Label string }
@@ -91,7 +90,7 @@ type pageData struct {
 	CSRF     string
 	Flash    string
 	FlashErr bool
-	Email    string
+	User     string
 	Options  []accountOption
 	Links    []linkRow
 	Usage    WhatsAppUsage
@@ -100,34 +99,34 @@ type pageData struct {
 // Page renders the list, the registration form and the usage stats.
 func (h *WhatsAppHandler) Page() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h.render(w, r, http.StatusOK, r.URL.Query().Get("flash"), r.URL.Query().Get("email"))
+		h.render(w, r, http.StatusOK, r.URL.Query().Get("flash"), r.URL.Query().Get("user"))
 	})
 }
 
-func (h *WhatsAppHandler) render(w http.ResponseWriter, r *http.Request, status int, flashKey, email string) {
+func (h *WhatsAppHandler) render(w http.ResponseWriter, r *http.Request, status int, flashKey, userIdent string) {
 	ctx := r.Context()
-	data := pageData{CSRF: ensureCSRF(w, r), Email: strings.TrimSpace(email)}
+	data := pageData{CSRF: ensureCSRF(w, r), User: strings.TrimSpace(userIdent)}
 	if msg, ok := flashMessages[flashKey]; ok {
 		data.Flash, data.FlashErr = msg, status >= 400
 	}
-	if data.Email != "" {
-		data.Options = h.optionsFor(ctx, data.Email)
+	if data.User != "" {
+		data.Options = h.optionsFor(ctx, data.User)
 	}
 	links, err := h.d.Links.List(ctx)
 	if err != nil {
 		h.fail(w, "list whatsapp links", err)
 		return
 	}
-	emails := map[string]string{}
+	labels := map[string]string{}
 	for _, l := range links {
-		e, ok := emails[l.UserID]
+		label, ok := labels[l.UserID]
 		if !ok {
 			if u, err := h.d.Users.GetByID(ctx, l.UserID); err == nil {
-				e = u.Email
+				label = u.DisplayName + " (" + u.Phone + ")"
 			}
-			emails[l.UserID] = e
+			labels[l.UserID] = label
 		}
-		data.Links = append(data.Links, linkRow{Link: l, UserEmail: e})
+		data.Links = append(data.Links, linkRow{Link: l, UserLabel: label})
 	}
 	if data.Usage, err = h.d.Usage.WhatsAppUsage(ctx); err != nil {
 		h.fail(w, "whatsapp usage stats", err)
@@ -141,12 +140,8 @@ func (h *WhatsAppHandler) render(w http.ResponseWriter, r *http.Request, status 
 	}
 }
 
-func (h *WhatsAppHandler) optionsFor(ctx context.Context, email string) []accountOption {
-	normalized, err := users.NormalizeEmail(email)
-	if err != nil {
-		return nil
-	}
-	u, err := h.d.Users.GetByEmail(ctx, normalized)
+func (h *WhatsAppHandler) optionsFor(ctx context.Context, userIdent string) []accountOption {
+	u, err := whatsapp.FindUser(ctx, h.d.Users, userIdent)
 	if err != nil {
 		return nil
 	}
@@ -177,29 +172,29 @@ func (h *WhatsAppHandler) fail(w http.ResponseWriter, what string, err error) {
 // CreateLink handles POST /admin/whatsapp/links.
 func (h *WhatsAppHandler) CreateLink() http.Handler {
 	return requireCSRF(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		email := strings.TrimSpace(r.PostFormValue("email"))
+		ident := strings.TrimSpace(r.PostFormValue("user"))
 		ws, acc, ok := strings.Cut(r.PostFormValue("account"), "|")
 		if !ok || !uuidRe.MatchString(ws) || !uuidRe.MatchString(acc) {
-			h.render(w, r, http.StatusBadRequest, "bad_request", email)
+			h.render(w, r, http.StatusBadRequest, "bad_request", ident)
 			return
 		}
-		_, err := h.d.Links.Register(r.Context(), r.PostFormValue("phone"), email, ws, acc)
+		_, err := h.d.Links.Register(r.Context(), r.PostFormValue("phone"), ident, ws, acc)
 		switch {
 		case err == nil:
 			redirectFlash(w, r, "created")
 		case errors.Is(err, whatsapp.ErrInvalidPhone):
-			h.render(w, r, http.StatusBadRequest, "invalid_phone", email)
+			h.render(w, r, http.StatusBadRequest, "invalid_phone", ident)
 		case errors.Is(err, whatsapp.ErrUserNotFound):
-			h.render(w, r, http.StatusBadRequest, "unknown_user", email)
+			h.render(w, r, http.StatusBadRequest, "unknown_user", ident)
 		case errors.Is(err, whatsapp.ErrNotWorkspaceMember):
-			h.render(w, r, http.StatusBadRequest, "not_member", email)
+			h.render(w, r, http.StatusBadRequest, "not_member", ident)
 		case errors.Is(err, whatsapp.ErrInvalidAccount):
-			h.render(w, r, http.StatusBadRequest, "invalid_account", email)
+			h.render(w, r, http.StatusBadRequest, "invalid_account", ident)
 		case errors.Is(err, whatsapp.ErrPhoneTaken):
-			h.render(w, r, http.StatusConflict, "phone_taken", email)
+			h.render(w, r, http.StatusConflict, "phone_taken", ident)
 		default:
 			slog.Error("whatsapp admin: register link", "error", err)
-			h.render(w, r, http.StatusInternalServerError, "internal_error", email)
+			h.render(w, r, http.StatusInternalServerError, "internal_error", ident)
 		}
 	}))
 }
@@ -295,18 +290,18 @@ var whatsappTemplate = template.Must(template.New("whatsapp").Parse(`<!doctype h
 <section>
   <h2>Daftarkan nomor</h2>
   <form method="get" action="/admin/whatsapp">
-    <input type="email" name="email" placeholder="email pengguna" value="{{.Email}}" required>
+    <input type="text" name="user" placeholder="nomor HP atau email pengguna" value="{{.User}}" required>
     <button type="submit">Muat workspace &amp; akun</button>
   </form>
   {{if .Options}}
   <form method="post" action="/admin/whatsapp/links">
     <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-    <input type="hidden" name="email" value="{{.Email}}">
+    <input type="hidden" name="user" value="{{.User}}">
     <input type="text" name="phone" placeholder="0812…" required>
     <select name="account" required>{{range .Options}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select>
     <button type="submit">Daftarkan</button>
   </form>
-  {{else if .Email}}<p class="empty">Tidak ada akun aktif untuk email ini.</p>{{end}}
+  {{else if .User}}<p class="empty">Pengguna tidak ditemukan atau tidak punya akun aktif.</p>{{end}}
 </section>
 
 <section>
@@ -317,7 +312,7 @@ var whatsappTemplate = template.Must(template.New("whatsapp").Parse(`<!doctype h
     <tbody>
     {{range .Links}}
     <tr>
-      <td>{{.PhoneE164}}</td><td>{{.UserEmail}}</td><td>{{.Status}}</td><td>{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
+      <td>{{.PhoneE164}}</td><td>{{.UserLabel}}</td><td>{{.Status}}</td><td>{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
       <td>
         {{if eq (printf "%s" .Status) "pending"}}
         <form class="inline" method="post" action="/admin/whatsapp/links/{{.ID}}/renew"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Perpanjang 24 jam</button></form>

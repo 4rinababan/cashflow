@@ -39,6 +39,9 @@ type fakeDir struct{}
 func (fakeDir) GetByEmail(context.Context, string) (users.User, error) {
 	return users.User{ID: "u1", Email: "budi@example.com"}, nil
 }
+func (fakeDir) GetByPhone(context.Context, string) (users.User, error) {
+	return users.User{ID: "u1", Email: "budi@example.com"}, nil
+}
 func (fakeDir) GetByID(context.Context, string) (users.User, error) {
 	return users.User{ID: "u1", Email: "budi@example.com"}, nil
 }
@@ -91,7 +94,7 @@ func post(mux http.Handler, path string, form url.Values, cookie *http.Cookie) *
 func TestAdminWhatsApp_RequiresCSRFToken(t *testing.T) {
 	mux, fl := newMux()
 	_, cookie := getPage(t, mux, "")
-	create := url.Values{"phone": {"0812"}, "email": {"budi@example.com"}, "account": {wsID + "|" + accID}}
+	create := url.Values{"phone": {"0812"}, "user": {"budi@example.com"}, "account": {wsID + "|" + accID}}
 	paths := map[string]url.Values{
 		"/admin/whatsapp/links":                         create,
 		"/admin/whatsapp/links/" + lnID + "/renew":      {},
@@ -147,7 +150,7 @@ func TestAdminWhatsApp_CookieAttributes(t *testing.T) {
 
 func TestAdminWhatsApp_ResponseNeverContainsTokenHash(t *testing.T) {
 	mux, _ := newMux()
-	rec, _ := getPage(t, mux, "?email=budi@example.com&flash=created")
+	rec, _ := getPage(t, mux, "?user=budi@example.com&flash=created")
 	body := rec.Body.String()
 	if strings.Contains(body, "HASHSECRET") {
 		t.Error("page contains the token hash")
@@ -174,7 +177,7 @@ func TestAdminWhatsApp_RegisterErrorsReturn400(t *testing.T) {
 	mux.Handle("GET /admin/whatsapp", h.Page())
 	mux.Handle("POST /admin/whatsapp/links", h.CreateLink())
 	_, cookie := getPage(t, mux, "")
-	rec := post(mux, "/admin/whatsapp/links", url.Values{csrfField: {cookie.Value}, "phone": {"1"}, "email": {"budi@example.com"}, "account": {wsID + "|" + accID}}, cookie)
+	rec := post(mux, "/admin/whatsapp/links", url.Values{csrfField: {cookie.Value}, "phone": {"1"}, "user": {"budi@example.com"}, "account": {wsID + "|" + accID}}, cookie)
 	if rec.Code != 400 {
 		t.Fatalf("code = %d", rec.Code)
 	}
@@ -209,7 +212,7 @@ func TestAdminWhatsApp_UnexpectedErrorIs500(t *testing.T) {
 	mux.Handle("GET /admin/whatsapp", h.Page())
 	mux.Handle("POST /admin/whatsapp/links", h.CreateLink())
 	_, cookie := getPage(t, mux, "")
-	rec := post(mux, "/admin/whatsapp/links", url.Values{csrfField: {cookie.Value}, "phone": {"0812"}, "email": {"budi@example.com"}, "account": {wsID + "|" + accID}}, cookie)
+	rec := post(mux, "/admin/whatsapp/links", url.Values{csrfField: {cookie.Value}, "phone": {"0812"}, "user": {"budi@example.com"}, "account": {wsID + "|" + accID}}, cookie)
 	if rec.Code != 500 || !strings.Contains(rec.Body.String(), "Terjadi kesalahan server") || strings.Contains(rec.Body.String(), "db down") {
 		t.Fatalf("code %d body %q", rec.Code, rec.Body.String())
 	}

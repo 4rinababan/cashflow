@@ -20,15 +20,20 @@ func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 	return &PostgresStore{pool: pool}
 }
 
+const userCols = `id, phone_e164, COALESCE(email, ''), password_hash, display_name, created_at, updated_at`
+
 func (s *PostgresStore) Create(ctx context.Context, u User) (User, error) {
-	const q = `
-		INSERT INTO users (email, password_hash, display_name)
-		VALUES ($1, $2, $3)
-		RETURNING id, email, password_hash, display_name, created_at, updated_at
-	`
-	created, err := scanUser(s.pool.QueryRow(ctx, q, u.Email, u.PasswordHash, u.DisplayName))
+	q := `
+		INSERT INTO users (phone_e164, email, password_hash, display_name)
+		VALUES ($1, NULLIF($2, ''), $3, $4)
+		RETURNING ` + userCols
+	created, err := scanUser(s.pool.QueryRow(ctx, q, u.Phone, u.Email, u.PasswordHash, u.DisplayName))
 	if err != nil {
-		if isUniqueViolation(err) {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == uniqueViolationCode {
+			if pgErr.ConstraintName == "users_phone_e164_key" {
+				return User{}, ErrPhoneTaken
+			}
 			return User{}, ErrEmailTaken
 		}
 		return User{}, err
@@ -37,13 +42,15 @@ func (s *PostgresStore) Create(ctx context.Context, u User) (User, error) {
 }
 
 func (s *PostgresStore) GetByEmail(ctx context.Context, email string) (User, error) {
-	const q = `SELECT id, email, password_hash, display_name, created_at, updated_at FROM users WHERE email = $1`
-	return s.lookup(ctx, q, email)
+	return s.lookup(ctx, `SELECT `+userCols+` FROM users WHERE email = $1`, email)
+}
+
+func (s *PostgresStore) GetByPhone(ctx context.Context, phone string) (User, error) {
+	return s.lookup(ctx, `SELECT `+userCols+` FROM users WHERE phone_e164 = $1`, phone)
 }
 
 func (s *PostgresStore) GetByID(ctx context.Context, id string) (User, error) {
-	const q = `SELECT id, email, password_hash, display_name, created_at, updated_at FROM users WHERE id = $1`
-	return s.lookup(ctx, q, id)
+	return s.lookup(ctx, `SELECT `+userCols+` FROM users WHERE id = $1`, id)
 }
 
 func (s *PostgresStore) Delete(ctx context.Context, id string) error {
@@ -74,11 +81,6 @@ type rowScanner interface {
 
 func scanUser(row rowScanner) (User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Email, &u.PasswordHash, &u.DisplayName, &u.CreatedAt, &u.UpdatedAt)
+	err := row.Scan(&u.ID, &u.Phone, &u.Email, &u.PasswordHash, &u.DisplayName, &u.CreatedAt, &u.UpdatedAt)
 	return u, err
-}
-
-func isUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == uniqueViolationCode
 }

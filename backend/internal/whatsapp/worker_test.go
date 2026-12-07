@@ -390,7 +390,7 @@ func TestProcessOne_UnregisteredRepliesOncePer24h(t *testing.T) {
 		t.Fatalf("sends after 1h = %d, want 1", n)
 	}
 	got := h.lastSent(t)
-	if got.body != "Nomor ini belum terdaftar di Catetin. Hubungi admin." || got.replyTo != m1.WAMID || got.to != m1.FromPhone {
+	if got.body != "Nomor ini belum terdaftar di Catetin. Daftar lewat aplikasi Catetin." || got.replyTo != m1.WAMID || got.to != m1.FromPhone {
 		t.Fatalf("sent = %+v", got)
 	}
 
@@ -462,7 +462,7 @@ func TestProcessOne_DaftarFromRemovedMemberDeactivates(t *testing.T) {
 	h.addLink(StatusPending)
 	h.members.notMember = true
 	h.process(t, h.msg(KindText, "daftar"))
-	h.wantLastReply(t, "Nomor ini belum terdaftar di Catetin. Hubungi admin.")
+	h.wantLastReply(t, "Nomor ini belum terdaftar di Catetin. Daftar lewat aplikasi Catetin.")
 	if l := h.links.links[whLinkID]; l.Status != StatusDeactivated {
 		t.Fatalf("status = %s", l.Status)
 	}
@@ -832,7 +832,7 @@ func TestProcessOne_RemovedMemberIsTreatedAsUnregistered(t *testing.T) {
 	h.process(t, m)
 	h.wantNoAI(t)
 	got := h.lastSent(t)
-	if got.body != "Nomor ini belum terdaftar di Catetin. Hubungi admin." || got.replyTo != m.WAMID {
+	if got.body != "Nomor ini belum terdaftar di Catetin. Daftar lewat aplikasi Catetin." || got.replyTo != m.WAMID {
 		t.Fatalf("sent = %+v", got)
 	}
 	if l := h.links.links[whLinkID]; l.Status != StatusDeactivated {
@@ -862,7 +862,7 @@ func TestProcessOne_RemovedMemberShortcutNotHandled(t *testing.T) {
 	h.members.notMember = true
 
 	h.process(t, h.msg(KindText, "daftar "+whCode))
-	h.wantLastReply(t, "Nomor ini belum terdaftar di Catetin. Hubungi admin.")
+	h.wantLastReply(t, "Nomor ini belum terdaftar di Catetin. Daftar lewat aplikasi Catetin.")
 	if l := h.links.links[whLinkID]; l.Status != StatusDeactivated {
 		t.Fatalf("link status = %s, want deactivated", l.Status)
 	}
@@ -902,5 +902,75 @@ func TestProcessOne_NoAICallRecordsNoUsage(t *testing.T) {
 	}
 	if len(h.usage.rows) != 0 {
 		t.Fatalf("usage rows = %+v, want none without an AI call", h.usage.rows)
+	}
+}
+
+// --- signup verification ---------------------------------------------------
+
+type fakeSignup struct {
+	calls   []string // "phone|body"
+	reply   string
+	handled bool
+	err     error
+}
+
+func (f *fakeSignup) VerifyFromWhatsApp(_ context.Context, phone, body string) (string, bool, error) {
+	f.calls = append(f.calls, phone+"|"+body)
+	return f.reply, f.handled, f.err
+}
+
+func TestProcessOne_UnlinkedNumberTextGoesToSignupFirst(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	sv := &fakeSignup{reply: "Nomor terverifikasi", handled: true}
+	h.w.SetSignupVerifier(sv)
+
+	h.process(t, h.msg(KindText, "DAFTAR 123456"))
+	h.wantLastReply(t, "Nomor terverifikasi")
+	if len(sv.calls) != 1 || sv.calls[0] != whPhone+"|DAFTAR 123456" {
+		t.Fatalf("signup calls = %v, want the normalized sender and the body", sv.calls)
+	}
+	h.wantNoAI(t)
+}
+
+func TestProcessOne_UnlinkedNumberNonSignupTextGetsTheUnregisteredReply(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	sv := &fakeSignup{handled: false}
+	h.w.SetSignupVerifier(sv)
+
+	h.process(t, h.msg(KindText, "halo"))
+	h.wantLastReply(t, "Nomor ini belum terdaftar di Catetin. Daftar lewat aplikasi Catetin.")
+
+	// Photos never reach signup.
+	h.now = h.now.Add(25 * time.Hour)
+	h.process(t, h.msg(KindImage, ""))
+	if len(sv.calls) != 1 {
+		t.Fatalf("signup calls = %v, want only the text message", sv.calls)
+	}
+}
+
+func TestProcessOne_SignupErrorLeavesTheMessageForRetry(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.w.SetSignupVerifier(&fakeSignup{handled: true, err: errors.New("db down")})
+
+	h.process(t, h.msg(KindText, "DAFTAR 123456"))
+	if n := len(h.sender.list()); n != 0 {
+		t.Fatalf("sent %d replies, want none while signup errors", n)
+	}
+	for _, mc := range h.in.markList() {
+		if mc.done {
+			t.Fatalf("mark = %+v, want not done", mc)
+		}
+	}
+}
+
+func TestProcessOne_LinkedNumberNeverReachesSignup(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.addLink(StatusPending)
+	sv := &fakeSignup{handled: true, reply: "x"}
+	h.w.SetSignupVerifier(sv)
+
+	h.process(t, h.msg(KindText, "DAFTAR 123456"))
+	if len(sv.calls) != 0 {
+		t.Fatalf("signup calls = %v, want none for a linked number", sv.calls)
 	}
 }

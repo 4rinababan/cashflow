@@ -34,7 +34,7 @@ func TestPostgresTransactionStore_SourceReceiptAndDelete_Integration(t *testing.
 
 	const objectKey = "receipts/ledger-it/one"
 	var userID, ws1, ws2, acc, cat, photoID string
-	must(pool.QueryRow(ctx, `INSERT INTO users (email, password_hash, display_name) VALUES ('lg-it-'||gen_random_uuid()||'@example.test','x','lg') RETURNING id`).Scan(&userID))
+	must(pool.QueryRow(ctx, `INSERT INTO users (phone_e164, email, password_hash, display_name) VALUES ('+62819'||lpad(floor(random()*100000000)::bigint::text, 8, '0'), 'lg-it-'||gen_random_uuid()||'@example.test','x','lg') RETURNING id`).Scan(&userID))
 	must(pool.QueryRow(ctx, `INSERT INTO workspaces (name) VALUES ('lg-it-1') RETURNING id`).Scan(&ws1))
 	must(pool.QueryRow(ctx, `INSERT INTO workspaces (name) VALUES ('lg-it-2') RETURNING id`).Scan(&ws2))
 	t.Cleanup(func() {

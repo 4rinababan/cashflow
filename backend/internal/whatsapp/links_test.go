@@ -98,10 +98,16 @@ func (f *fakeLinkStore) Deactivate(_ context.Context, id string) error {
 
 type fakeUsers struct{}
 
-var budi = users.User{ID: "u1", Email: "budi@example.com", DisplayName: "Budi Santoso"}
+var budi = users.User{ID: "u1", Phone: "+6281200000009", Email: "budi@example.com", DisplayName: "Budi Santoso"}
 
 func (fakeUsers) GetByEmail(_ context.Context, e string) (users.User, error) {
 	if e == budi.Email {
+		return budi, nil
+	}
+	return users.User{}, users.ErrNotFound
+}
+func (fakeUsers) GetByPhone(_ context.Context, p string) (users.User, error) {
+	if p == budi.Phone {
 		return budi, nil
 	}
 	return users.User{}, users.ErrNotFound
@@ -306,5 +312,39 @@ func TestRenewAfterActivationFails(t *testing.T) {
 	}
 	if st.links[l.ID].Status != StatusActive {
 		t.Fatal("link no longer active")
+	}
+}
+
+func TestRegister_FindsTheUserByPhoneToo(t *testing.T) {
+	s, _, _ := newSvc()
+	l, err := s.Register(context.Background(), phone, "0812-0000-0009", "ws1", "acc1")
+	if err != nil || l.UserID != budi.ID {
+		t.Fatalf("Register by user phone = %+v, %v", l, err)
+	}
+	if _, err := s.Register(context.Background(), "081200000001", "081299999999", "ws1", "acc1"); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("unknown phone: %v", err)
+	}
+	if _, err := s.Register(context.Background(), "081200000001", "bukan nomor", "ws1", "acc1"); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("malformed identifier: %v", err)
+	}
+}
+
+func TestCreateActive_LinksTheSignupPhoneActiveRightAway(t *testing.T) {
+	s, st, _ := newSvc()
+	l, err := s.CreateActive(context.Background(), "+6281200000009", budi.ID, "ws1", "acc1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Status != StatusActive || l.PhoneE164 != "+6281200000009" || l.VerifyCodeHash != "" || l.VerifyExpiresAt != nil {
+		t.Fatalf("link = %+v", l)
+	}
+	if stored := st.links[l.ID]; stored.Status != StatusActive || stored.VerifyCodeHash != "" {
+		t.Fatalf("stored = %+v", stored)
+	}
+	if _, err := s.CreateActive(context.Background(), "+6281200000009", budi.ID, "ws1", "acc1"); !errors.Is(err, ErrPhoneTaken) {
+		t.Fatalf("second link for the phone: %v, want ErrPhoneTaken", err)
+	}
+	if _, err := s.CreateActive(context.Background(), "12", budi.ID, "ws1", "acc1"); !errors.Is(err, ErrInvalidPhone) {
+		t.Fatalf("bad phone: %v", err)
 	}
 }

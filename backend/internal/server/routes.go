@@ -11,6 +11,7 @@ import (
 	"catetin-backend/internal/ledger"
 	"catetin-backend/internal/receipts"
 	"catetin-backend/internal/reports"
+	"catetin-backend/internal/signup"
 	"catetin-backend/internal/workspaces"
 )
 
@@ -18,6 +19,7 @@ import (
 type Deps struct {
 	Pinger           Pinger
 	AuthService      *auth.Service
+	SignupService    *signup.Service
 	TokenIssuer      *auth.TokenIssuer
 	LedgerService    *ledger.Service
 	ReceiptService   *receipts.Service
@@ -58,7 +60,11 @@ func NewRouter(deps Deps) http.Handler {
 	// the much looser default below.
 	ips := clientIPResolver{trusted: deps.TrustedProxies}
 	authLimiter := newIPRateLimiter(rate.Limit(2.0/60.0), 5)
-	mux.Handle("POST /auth/register", withRateLimit(authLimiter, ips, auth.RegisterHandler(deps.AuthService)))
+	// Signup proves the phone by a "DAFTAR <code>" WhatsApp message (see
+	// internal/signup). Complete is the app's poll, guarded by a 256-bit
+	// secret, so it only gets the general limiter.
+	mux.Handle("POST /auth/signup/start", withRateLimit(authLimiter, ips, signup.StartHandler(deps.SignupService)))
+	mux.Handle("POST /auth/signup/complete", signup.CompleteHandler(deps.SignupService))
 	mux.Handle("POST /auth/login", withRateLimit(authLimiter, ips, auth.LoginHandler(deps.AuthService)))
 	mux.HandleFunc("POST /auth/refresh", auth.RefreshHandler(deps.AuthService))
 
@@ -77,7 +83,8 @@ func NewRouter(deps Deps) http.Handler {
 	mux.Handle("GET /workspaces/{id}/members", requireAuth(workspaces.ListMembersHandler(deps.WorkspaceService)))
 	mux.Handle("DELETE /workspaces/{id}/members/{userId}", requireAuth(workspaces.RemoveMemberHandler(deps.WorkspaceService)))
 	mux.Handle("POST /workspaces/{id}/invites", requireAuth(workspaces.InviteMemberHandler(deps.WorkspaceService)))
-	mux.Handle("POST /workspaces/invites/accept", requireAuth(workspaces.AcceptInviteHandler(deps.WorkspaceService)))
+	mux.Handle("GET /workspaces/invites", requireAuth(workspaces.ListMyInvitesHandler(deps.WorkspaceService)))
+	mux.Handle("POST /workspaces/invites/{inviteId}/accept", requireAuth(workspaces.AcceptInviteHandler(deps.WorkspaceService)))
 
 	// Ledger/reports routes are nested under a workspace and additionally
 	// require the caller to be a member of it (requireMembership), which

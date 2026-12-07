@@ -15,4 +15,5 @@ var (
 	ErrAlreadyAMember    = errors.New("that person is already a member of this workspace")
 	ErrCannotRemoveOwner = errors.New("the workspace owner cannot be removed")
 	ErrInviteInvalid     = errors.New("this invite is invalid, expired, or already used")
+	ErrInvalidPhone      = errors.New("invalid phone number")
 )

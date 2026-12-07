@@ -49,9 +49,11 @@ cp env.example .env           # fill in local values; never commit .env
 docker compose up --build     # Postgres + the Go API
 curl http://localhost:8080/healthz
 
-# register + log in (see backend/README.md for the full endpoint list)
-curl -X POST http://localhost:8080/auth/register -H 'Content-Type: application/json' \
-  -d '{"email":"you@example.com","password":"correct-horse-battery","displayName":"You"}'
+# sign up: start, send the returned "DAFTAR <code>" from that phone to
+# SIGNUP_WHATSAPP_NUMBER over WhatsApp, then poll complete with signupId +
+# secret (see backend/README.md for the full endpoint list)
+curl -X POST http://localhost:8080/auth/signup/start -H 'Content-Type: application/json' \
+  -d '{"phone":"081200000000","password":"correct-horse-battery","displayName":"You"}'
 
 # then, with the accessToken from that response: log a transaction
 curl -X POST http://localhost:8080/accounts -H "Authorization: Bearer $TOKEN" \

@@ -39,7 +39,7 @@ func TestPostgresLinkStore_Integration(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	var userID, wsID, accID string
-	must(pool.QueryRow(ctx, `INSERT INTO users (email, password_hash, display_name) VALUES ('it-wa-links@example.com', 'x', 'Budi Santoso') RETURNING id`).Scan(&userID))
+	must(pool.QueryRow(ctx, `INSERT INTO users (phone_e164, email, password_hash, display_name) VALUES ('+6281299920002', 'it-wa-links@example.com', 'x', 'Budi Santoso') RETURNING id`).Scan(&userID))
 	must(pool.QueryRow(ctx, `INSERT INTO workspaces (name) VALUES ('it-wa-links') RETURNING id`).Scan(&wsID))
 	must(pool.QueryRow(ctx, `INSERT INTO accounts (workspace_id, created_by_user_id, name, currency) VALUES ($1, $2, 'Kas', 'IDR') RETURNING id`, wsID, userID).Scan(&accID))
 
@@ -92,6 +92,21 @@ func TestPostgresLinkStore_Integration(t *testing.T) {
 	if n != 2 || second.ID == first.ID {
 		t.Fatalf("list own rows = %d", n)
 	}
+
+	// A link created active (signup) gets activated_at and no token material.
+	must(s.Deactivate(ctx, second.ID))
+	active, err := s.Create(ctx, Link{PhoneE164: phone, UserID: userID, WorkspaceID: wsID, DefaultAccountID: accID, Status: StatusActive})
+	must(err)
+	var activatedAt *time.Time
+	must(pool.QueryRow(ctx, `SELECT activated_at FROM whatsapp_links WHERE id = $1`, active.ID).Scan(&activatedAt))
+	if active.Status != StatusActive || active.VerifyCodeHash != "" || active.VerifyExpiresAt != nil || activatedAt == nil {
+		t.Fatalf("created active = %+v, activated_at = %v", active, activatedAt)
+	}
+	var pendingActivatedAt *time.Time
+	must(pool.QueryRow(ctx, `SELECT activated_at FROM whatsapp_links WHERE id = $1`, second.ID).Scan(&pendingActivatedAt))
+	if pendingActivatedAt != nil {
+		t.Fatalf("a link created pending has activated_at = %v", pendingActivatedAt)
+	}
 }
 
 func TestPostgresLinkStore_CompareAndSetIntegration(t *testing.T) {
@@ -118,7 +133,7 @@ func TestPostgresLinkStore_CompareAndSetIntegration(t *testing.T) {
 	cleanup()
 	t.Cleanup(cleanup)
 	var userID, wsID, accID string
-	must(pool.QueryRow(ctx, `INSERT INTO users (email, password_hash, display_name) VALUES ('it-wa-cas@example.com', 'x', 'Budi Santoso') RETURNING id`).Scan(&userID))
+	must(pool.QueryRow(ctx, `INSERT INTO users (phone_e164, email, password_hash, display_name) VALUES ('+6281299920003', 'it-wa-cas@example.com', 'x', 'Budi Santoso') RETURNING id`).Scan(&userID))
 	must(pool.QueryRow(ctx, `INSERT INTO workspaces (name) VALUES ('it-wa-cas') RETURNING id`).Scan(&wsID))
 	must(pool.QueryRow(ctx, `INSERT INTO accounts (workspace_id, created_by_user_id, name, currency) VALUES ($1, $2, 'Kas', 'IDR') RETURNING id`, wsID, userID).Scan(&accID))
 	s := NewPostgresLinkStore(pool)

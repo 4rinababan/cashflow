@@ -38,7 +38,7 @@ func TestPostgresUsageStore_Integration(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	var userID string
-	must(pool.QueryRow(ctx, `INSERT INTO users (email, password_hash, display_name) VALUES ('it-wa-usage@example.com', 'x', 'Budi') RETURNING id`).Scan(&userID))
+	must(pool.QueryRow(ctx, `INSERT INTO users (phone_e164, email, password_hash, display_name) VALUES ('+6281299920001', 'it-wa-usage@example.com', 'x', 'Budi') RETURNING id`).Scan(&userID))
 
 	s := NewPostgresUsageStore(pool)
 	since := time.Now().Add(-time.Minute)

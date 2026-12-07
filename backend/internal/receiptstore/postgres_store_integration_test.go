@@ -34,7 +34,7 @@ func TestPostgresStore_Integration(t *testing.T) {
 	}
 
 	var userID, ws1, ws2, acc, cat, tx1, tx2 string
-	must(pool.QueryRow(ctx, `INSERT INTO users (email, password_hash, display_name) VALUES ('rs-it-'||gen_random_uuid()||'@example.test','x','rs') RETURNING id`).Scan(&userID))
+	must(pool.QueryRow(ctx, `INSERT INTO users (phone_e164, email, password_hash, display_name) VALUES ('+62818'||lpad(floor(random()*100000000)::bigint::text, 8, '0'), 'rs-it-'||gen_random_uuid()||'@example.test','x','rs') RETURNING id`).Scan(&userID))
 	must(pool.QueryRow(ctx, `INSERT INTO workspaces (name) VALUES ('rs-it-1') RETURNING id`).Scan(&ws1))
 	must(pool.QueryRow(ctx, `INSERT INTO workspaces (name) VALUES ('rs-it-2') RETURNING id`).Scan(&ws2))
 	t.Cleanup(func() {

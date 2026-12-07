@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
 	"catetin-backend/internal/ledger"
@@ -71,6 +72,7 @@ type LinkStore interface {
 
 type UserLookup interface {
 	GetByEmail(ctx context.Context, email string) (users.User, error)
+	GetByPhone(ctx context.Context, phone string) (users.User, error)
 	GetByID(ctx context.Context, id string) (users.User, error)
 }
 
@@ -94,22 +96,43 @@ func NewLinkService(links LinkStore, users UserLookup, members MembershipChecker
 	return &LinkService{links: links, users: users, members: members, accounts: accounts, now: now}
 }
 
+// FindUser resolves an admin-typed identifier: text containing "@" is looked
+// up as an email, anything else as a phone number. A malformed or unknown
+// identifier is ErrUserNotFound.
+func FindUser(ctx context.Context, lookup UserLookup, ident string) (users.User, error) {
+	var (
+		u   users.User
+		err error
+	)
+	if strings.Contains(ident, "@") {
+		email, nerr := users.NormalizeEmail(ident)
+		if nerr != nil {
+			return users.User{}, ErrUserNotFound
+		}
+		u, err = lookup.GetByEmail(ctx, email)
+	} else {
+		phone, nerr := NormalizePhone(ident)
+		if nerr != nil {
+			return users.User{}, ErrUserNotFound
+		}
+		u, err = lookup.GetByPhone(ctx, phone)
+	}
+	if errors.Is(err, users.ErrNotFound) {
+		return users.User{}, ErrUserNotFound
+	}
+	return u, err
+}
+
 // Register creates a pending link that the number itself activates by
 // sending DAFTAR within pendingTTL. Proof of the number is the sender of a
-// signed KirimDev webhook; the admin vouches that it belongs to the user.
-func (s *LinkService) Register(ctx context.Context, rawPhone, userEmail, workspaceID, defaultAccountID string) (Link, error) {
+// signed KirimDev webhook; the admin vouches that it belongs to the user,
+// named by phone or email (see FindUser).
+func (s *LinkService) Register(ctx context.Context, rawPhone, userIdent, workspaceID, defaultAccountID string) (Link, error) {
 	phone, err := NormalizePhone(rawPhone)
 	if err != nil {
 		return Link{}, err
 	}
-	email, err := users.NormalizeEmail(userEmail)
-	if err != nil {
-		return Link{}, ErrUserNotFound
-	}
-	u, err := s.users.GetByEmail(ctx, email)
-	if errors.Is(err, users.ErrNotFound) {
-		return Link{}, ErrUserNotFound
-	}
+	u, err := FindUser(ctx, s.users, userIdent)
 	if err != nil {
 		return Link{}, err
 	}
@@ -136,6 +159,25 @@ func (s *LinkService) Register(ctx context.Context, rawPhone, userEmail, workspa
 	created, err := s.links.Create(ctx, Link{
 		PhoneE164: phone, UserID: u.ID, WorkspaceID: workspaceID, DefaultAccountID: defaultAccountID,
 		Status: StatusPending, VerifyCodeHash: hash, VerifyExpiresAt: &expires,
+	})
+	if err != nil {
+		return Link{}, err
+	}
+	return redact(created), nil
+}
+
+// CreateActive links phone to a brand-new account's own workspace and
+// account, already active. Only for the signup flow, where the number was
+// proven by a "DAFTAR <code>" from that same number moments before and the
+// caller created the workspace and account itself.
+func (s *LinkService) CreateActive(ctx context.Context, phone, userID, workspaceID, defaultAccountID string) (Link, error) {
+	p, err := NormalizePhone(phone)
+	if err != nil {
+		return Link{}, err
+	}
+	created, err := s.links.Create(ctx, Link{
+		PhoneE164: p, UserID: userID, WorkspaceID: workspaceID, DefaultAccountID: defaultAccountID,
+		Status: StatusActive,
 	})
 	if err != nil {
 		return Link{}, err

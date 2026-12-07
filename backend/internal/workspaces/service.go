@@ -2,18 +2,13 @@ package workspaces
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
-	"fmt"
 	"strings"
 	"time"
 
-	"catetin-backend/internal/mail"
+	"catetin-backend/internal/users"
 )
 
-// InviteTTL is how long an emailed invite link stays valid.
+// InviteTTL is how long an invite stays open.
 const InviteTTL = 7 * 24 * time.Hour
 
 // Service orchestrates workspaces, membership, and invites. It is the only
@@ -22,16 +17,11 @@ type Service struct {
 	workspaces WorkspaceStore
 	members    MemberStore
 	invites    InviteStore
-	mailer     mail.Mailer
 	now        func() time.Time
-	// AppBaseURL is where an invite link points the invitee — e.g.
-	// "https://app.catetin.example" — set from config; the invite path
-	// itself is app-defined (the mobile app / a web landing page owns it).
-	AppBaseURL string
 }
 
-func NewService(workspaces WorkspaceStore, members MemberStore, invites InviteStore, mailer mail.Mailer) *Service {
-	return &Service{workspaces: workspaces, members: members, invites: invites, mailer: mailer, now: time.Now}
+func NewService(workspaces WorkspaceStore, members MemberStore, invites InviteStore) *Service {
+	return &Service{workspaces: workspaces, members: members, invites: invites, now: time.Now}
 }
 
 // CreatePersonalWorkspace is called once, right after registration succeeds
@@ -110,57 +100,40 @@ func (s *Service) RemoveMember(ctx context.Context, workspaceID, callerUserID, t
 	return s.members.Remove(ctx, workspaceID, targetUserID)
 }
 
-// InviteMember creates an invite and emails it to email. Owner-only.
-func (s *Service) InviteMember(ctx context.Context, workspaceID, callerUserID, email string) error {
+// InviteMember invites rawPhone to the workspace. Owner-only. The number
+// does not need an account yet: the invite waits for whoever signs up with
+// it, until InviteTTL.
+func (s *Service) InviteMember(ctx context.Context, workspaceID, callerUserID, rawPhone string) (Invite, error) {
 	if err := s.requireOwner(ctx, workspaceID, callerUserID); err != nil {
-		return err
+		return Invite{}, err
 	}
-
-	workspace, err := s.workspaces.GetByID(ctx, workspaceID)
+	phone, err := users.NormalizePhone(rawPhone)
 	if err != nil {
-		return err
+		return Invite{}, ErrInvalidPhone
 	}
-
-	rawToken, tokenHash, err := newInviteToken()
-	if err != nil {
-		return err
-	}
-
-	if _, err := s.invites.Create(ctx, Invite{
+	return s.invites.Create(ctx, Invite{
 		WorkspaceID: workspaceID,
-		Email:       strings.ToLower(strings.TrimSpace(email)),
-		TokenHash:   tokenHash,
+		Phone:       phone,
 		InvitedBy:   callerUserID,
 		ExpiresAt:   s.now().Add(InviteTTL),
-	}); err != nil {
-		return err
-	}
+	})
+}
 
-	return s.mailer.Send(ctx, inviteEmail(email, workspace.Name, s.AppBaseURL, rawToken))
+// ListMyInvites returns the pending invites addressed to userID's phone.
+func (s *Service) ListMyInvites(ctx context.Context, userID string) ([]Invite, error) {
+	return s.invites.ListPendingForUser(ctx, userID)
 }
 
 // AcceptInvite adds acceptingUserID to the invite's workspace as a member.
 // The invite must be unexpired, not already used, and addressed to the
-// accepting user's email; accepting it twice, from another account, or with
-// a wrong/expired token returns the same ErrInviteInvalid in every case.
-func (s *Service) AcceptInvite(ctx context.Context, rawToken, acceptingUserID string) (Workspace, error) {
-	invite, err := s.invites.GetByTokenHash(ctx, hashInviteToken(rawToken))
+// accepting user's phone; accepting it twice, from another account, or with
+// an unknown id returns the same ErrInviteInvalid in every case.
+func (s *Service) AcceptInvite(ctx context.Context, inviteID, acceptingUserID string) (Workspace, error) {
+	workspaceID, err := s.invites.Accept(ctx, inviteID, acceptingUserID)
 	if err != nil {
-		return Workspace{}, ErrInviteInvalid
-	}
-	if !invite.isUsable(s.now()) {
-		return Workspace{}, ErrInviteInvalid
-	}
-
-	if _, err := s.members.Get(ctx, invite.WorkspaceID, acceptingUserID); err == nil {
-		return Workspace{}, ErrAlreadyAMember
-	}
-
-	if err := s.invites.Accept(ctx, invite.ID, acceptingUserID); err != nil {
 		return Workspace{}, err
 	}
-
-	return s.workspaces.GetByID(ctx, invite.WorkspaceID)
+	return s.workspaces.GetByID(ctx, workspaceID)
 }
 
 // RemoveUserFromAllWorkspaces is called once, just before userID's account is
@@ -200,32 +173,4 @@ func (s *Service) requireOwner(ctx context.Context, workspaceID, userID string) 
 		return ErrForbidden
 	}
 	return nil
-}
-
-func newInviteToken() (raw string, hash string, err error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", "", err
-	}
-	raw = base64.RawURLEncoding.EncodeToString(buf)
-	return raw, hashInviteToken(raw), nil
-}
-
-func hashInviteToken(raw string) string {
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
-}
-
-func inviteEmail(to, workspaceName, appBaseURL, rawToken string) mail.Message {
-	link := fmt.Sprintf("%s/invites/%s", strings.TrimSuffix(appBaseURL, "/"), rawToken)
-	return mail.Message{
-		To:      to,
-		Subject: fmt.Sprintf("You're invited to join %q on Catetin", workspaceName),
-		HTMLBody: fmt.Sprintf(
-			`<p>You've been invited to join <strong>%s</strong> on Catetin.</p>`+
-				`<p><a href="%s">Accept the invite</a> (expires in 7 days).</p>`+
-				`<p>If you weren't expecting this, you can ignore this email.</p>`,
-			workspaceName, link,
-		),
-	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,24 +16,55 @@ import (
 
 type fakeUserStore struct {
 	byEmail map[string]users.User
+	byPhone map[string]users.User
 	byID    map[string]users.User
 	nextID  int
 }
 
 func newFakeUserStore() *fakeUserStore {
-	return &fakeUserStore{byEmail: map[string]users.User{}, byID: map[string]users.User{}}
+	return &fakeUserStore{byEmail: map[string]users.User{}, byPhone: map[string]users.User{}, byID: map[string]users.User{}}
 }
 
 func (f *fakeUserStore) Create(_ context.Context, u users.User) (users.User, error) {
-	if _, exists := f.byEmail[u.Email]; exists {
+	if _, exists := f.byEmail[u.Email]; exists && u.Email != "" {
 		return users.User{}, users.ErrEmailTaken
+	}
+	if _, exists := f.byPhone[u.Phone]; exists {
+		return users.User{}, users.ErrPhoneTaken
 	}
 	f.nextID++
 	u.ID = fmt.Sprintf("user-%d", f.nextID)
 	u.CreatedAt = time.Now()
-	f.byEmail[u.Email] = u
+	if u.Email != "" {
+		f.byEmail[u.Email] = u
+	}
+	f.byPhone[u.Phone] = u
 	f.byID[u.ID] = u
 	return u, nil
+}
+
+func (f *fakeUserStore) GetByPhone(_ context.Context, phone string) (users.User, error) {
+	if u, ok := f.byPhone[phone]; ok {
+		return u, nil
+	}
+	return users.User{}, users.ErrNotFound
+}
+
+// phoneFor gives each test email its own stable phone number.
+func phoneFor(email string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(email))))
+	return fmt.Sprintf("+62812%08d", h.Sum32()%100000000)
+}
+
+// testRegister is what a completed signup does: hash the password, then
+// create the account (phone derived from the email for these tests).
+func testRegister(svc *Service, ctx context.Context, email, password, name string) (AuthResult, error) {
+	hash, err := HashNewPassword(password)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	return svc.CreateAccount(ctx, NewAccount{Phone: phoneFor(email), Email: email, PasswordHash: hash, DisplayName: name})
 }
 
 func (f *fakeUserStore) GetByEmail(_ context.Context, email string) (users.User, error) {
@@ -55,6 +88,7 @@ func (f *fakeUserStore) Delete(_ context.Context, id string) error {
 	}
 	delete(f.byID, id)
 	delete(f.byEmail, u.Email)
+	delete(f.byPhone, u.Phone)
 	return nil
 }
 
@@ -142,9 +176,9 @@ func newTestService() (*Service, *fakeUserStore, *fakeRefreshStore) {
 func TestService_Register_CreatesAUserAndReturnsASession(t *testing.T) {
 	svc, _, _ := newTestService()
 
-	result, err := svc.Register(context.Background(), "Ari@Example.com", "correct-horse", "Ari")
+	result, err := testRegister(svc, context.Background(), "Ari@Example.com", "correct-horse", "Ari")
 	if err != nil {
-		t.Fatalf("Register() error = %v", err)
+		t.Fatalf("register error = %v", err)
 	}
 	if result.User.Email != "ari@example.com" {
 		t.Errorf("Email = %q, want normalized ari@example.com", result.User.Email)
@@ -158,24 +192,24 @@ func TestService_Register_RejectsADuplicateEmail(t *testing.T) {
 	svc, _, _ := newTestService()
 	ctx := context.Background()
 
-	if _, err := svc.Register(ctx, "dup@example.com", "correct-horse", "A"); err != nil {
-		t.Fatalf("first Register() error = %v", err)
+	if _, err := testRegister(svc, ctx, "dup@example.com", "correct-horse", "A"); err != nil {
+		t.Fatalf("first register error = %v", err)
 	}
-	if _, err := svc.Register(ctx, "dup@example.com", "correct-horse", "B"); !errors.Is(err, users.ErrEmailTaken) {
+	if _, err := testRegister(svc, ctx, "dup@example.com", "correct-horse", "B"); !errors.Is(err, users.ErrEmailTaken) {
 		t.Errorf("second Register() error = %v, want ErrEmailTaken", err)
 	}
 }
 
 func TestService_Register_RejectsAShortPassword(t *testing.T) {
 	svc, _, _ := newTestService()
-	if _, err := svc.Register(context.Background(), "a@example.com", "short", "A"); !errors.Is(err, ErrPasswordTooShort) {
+	if _, err := testRegister(svc, context.Background(), "a@example.com", "short", "A"); !errors.Is(err, ErrPasswordTooShort) {
 		t.Errorf("error = %v, want ErrPasswordTooShort", err)
 	}
 }
 
 func TestService_Register_RejectsAnEmptyDisplayName(t *testing.T) {
 	svc, _, _ := newTestService()
-	if _, err := svc.Register(context.Background(), "a@example.com", "correct-horse", "   "); !errors.Is(err, ErrDisplayNameRequired) {
+	if _, err := testRegister(svc, context.Background(), "a@example.com", "correct-horse", "   "); !errors.Is(err, ErrDisplayNameRequired) {
 		t.Errorf("error = %v, want ErrDisplayNameRequired", err)
 	}
 }
@@ -185,8 +219,8 @@ func TestService_Register_RejectsAnEmptyDisplayName(t *testing.T) {
 func TestService_Login_SucceedsWithCorrectCredentials(t *testing.T) {
 	svc, _, _ := newTestService()
 	ctx := context.Background()
-	if _, err := svc.Register(ctx, "a@example.com", "correct-horse", "A"); err != nil {
-		t.Fatalf("Register() error = %v", err)
+	if _, err := testRegister(svc, ctx, "a@example.com", "correct-horse", "A"); err != nil {
+		t.Fatalf("register error = %v", err)
 	}
 
 	result, err := svc.Login(ctx, "A@Example.com", "correct-horse")
@@ -201,8 +235,8 @@ func TestService_Login_SucceedsWithCorrectCredentials(t *testing.T) {
 func TestService_Login_FailsWithWrongPassword(t *testing.T) {
 	svc, _, _ := newTestService()
 	ctx := context.Background()
-	if _, err := svc.Register(ctx, "a@example.com", "correct-horse", "A"); err != nil {
-		t.Fatalf("Register() error = %v", err)
+	if _, err := testRegister(svc, ctx, "a@example.com", "correct-horse", "A"); err != nil {
+		t.Fatalf("register error = %v", err)
 	}
 
 	if _, err := svc.Login(ctx, "a@example.com", "wrong-password"); !errors.Is(err, ErrInvalidCredentials) {
@@ -223,9 +257,9 @@ func TestService_Login_FailsForAnUnknownEmailWithTheSameError(t *testing.T) {
 func TestService_Refresh_RotatesTheTokenAndTheOldOneStopsWorking(t *testing.T) {
 	svc, _, _ := newTestService()
 	ctx := context.Background()
-	registered, err := svc.Register(ctx, "a@example.com", "correct-horse", "A")
+	registered, err := testRegister(svc, ctx, "a@example.com", "correct-horse", "A")
 	if err != nil {
-		t.Fatalf("Register() error = %v", err)
+		t.Fatalf("register error = %v", err)
 	}
 
 	rotated, err := svc.Refresh(ctx, registered.RefreshToken)
@@ -247,9 +281,9 @@ func TestService_Refresh_RotatesTheTokenAndTheOldOneStopsWorking(t *testing.T) {
 func TestService_Refresh_ReuseOfRotatedTokenRevokesItsDescendants(t *testing.T) {
 	svc, _, _ := newTestService()
 	ctx := context.Background()
-	registered, err := svc.Register(ctx, "a@example.com", "correct-horse", "A")
+	registered, err := testRegister(svc, ctx, "a@example.com", "correct-horse", "A")
 	if err != nil {
-		t.Fatalf("Register() error = %v", err)
+		t.Fatalf("register error = %v", err)
 	}
 	second, err := svc.Refresh(ctx, registered.RefreshToken)
 	if err != nil {
@@ -273,9 +307,9 @@ func TestService_Refresh_ReuseOfRotatedTokenRevokesItsDescendants(t *testing.T) 
 func TestService_Refresh_LoggedOutTokenDoesNotTouchOtherSessions(t *testing.T) {
 	svc, _, _ := newTestService()
 	ctx := context.Background()
-	a, err := svc.Register(ctx, "a@example.com", "correct-horse", "A")
+	a, err := testRegister(svc, ctx, "a@example.com", "correct-horse", "A")
 	if err != nil {
-		t.Fatalf("Register() error = %v", err)
+		t.Fatalf("register error = %v", err)
 	}
 	other, err := svc.Login(ctx, "a@example.com", "correct-horse")
 	if err != nil {
@@ -302,9 +336,9 @@ func TestService_Refresh_RejectsAnUnknownToken(t *testing.T) {
 func TestService_Refresh_RejectsAnExpiredToken(t *testing.T) {
 	svc, _, rs := newTestService()
 	ctx := context.Background()
-	registered, err := svc.Register(ctx, "a@example.com", "correct-horse", "A")
+	registered, err := testRegister(svc, ctx, "a@example.com", "correct-horse", "A")
 	if err != nil {
-		t.Fatalf("Register() error = %v", err)
+		t.Fatalf("register error = %v", err)
 	}
 
 	hash := HashToken(registered.RefreshToken)
@@ -322,9 +356,9 @@ func TestService_Refresh_RejectsAnExpiredToken(t *testing.T) {
 func TestService_Logout_RevokesTheRefreshTokenSoItCannotBeUsedAgain(t *testing.T) {
 	svc, _, _ := newTestService()
 	ctx := context.Background()
-	registered, err := svc.Register(ctx, "a@example.com", "correct-horse", "A")
+	registered, err := testRegister(svc, ctx, "a@example.com", "correct-horse", "A")
 	if err != nil {
-		t.Fatalf("Register() error = %v", err)
+		t.Fatalf("register error = %v", err)
 	}
 
 	if err := svc.Logout(ctx, registered.RefreshToken); err != nil {
@@ -339,9 +373,9 @@ func TestService_Logout_RevokesTheRefreshTokenSoItCannotBeUsedAgain(t *testing.T
 func TestService_Logout_IsIdempotent(t *testing.T) {
 	svc, _, _ := newTestService()
 	ctx := context.Background()
-	registered, err := svc.Register(ctx, "a@example.com", "correct-horse", "A")
+	registered, err := testRegister(svc, ctx, "a@example.com", "correct-horse", "A")
 	if err != nil {
-		t.Fatalf("Register() error = %v", err)
+		t.Fatalf("register error = %v", err)
 	}
 
 	if err := svc.Logout(ctx, registered.RefreshToken); err != nil {
@@ -357,12 +391,12 @@ func TestService_Logout_IsIdempotent(t *testing.T) {
 func TestService_CurrentUser_ReturnsExactlyTheOwningUser(t *testing.T) {
 	svc, _, _ := newTestService()
 	ctx := context.Background()
-	a, err := svc.Register(ctx, "a@example.com", "correct-horse", "A")
+	a, err := testRegister(svc, ctx, "a@example.com", "correct-horse", "A")
 	if err != nil {
-		t.Fatalf("Register() error = %v", err)
+		t.Fatalf("register error = %v", err)
 	}
-	if _, err := svc.Register(ctx, "b@example.com", "correct-horse", "B"); err != nil {
-		t.Fatalf("Register() error = %v", err)
+	if _, err := testRegister(svc, ctx, "b@example.com", "correct-horse", "B"); err != nil {
+		t.Fatalf("register error = %v", err)
 	}
 
 	got, err := svc.CurrentUser(ctx, a.User.ID)
@@ -379,9 +413,9 @@ func TestService_CurrentUser_ReturnsExactlyTheOwningUser(t *testing.T) {
 func TestService_DeleteAccount_RemovesTheUserSoCurrentUserThenFails(t *testing.T) {
 	svc, _, _ := newTestService()
 	ctx := context.Background()
-	registered, err := svc.Register(ctx, "a@example.com", "correct-horse", "A")
+	registered, err := testRegister(svc, ctx, "a@example.com", "correct-horse", "A")
 	if err != nil {
-		t.Fatalf("Register() error = %v", err)
+		t.Fatalf("register error = %v", err)
 	}
 
 	if err := svc.DeleteAccount(ctx, registered.User.ID); err != nil {
@@ -396,13 +430,13 @@ func TestService_DeleteAccount_RemovesTheUserSoCurrentUserThenFails(t *testing.T
 func TestService_DeleteAccount_DoesNotAffectAnotherUser(t *testing.T) {
 	svc, _, _ := newTestService()
 	ctx := context.Background()
-	a, err := svc.Register(ctx, "a@example.com", "correct-horse", "A")
+	a, err := testRegister(svc, ctx, "a@example.com", "correct-horse", "A")
 	if err != nil {
-		t.Fatalf("Register() error = %v", err)
+		t.Fatalf("register error = %v", err)
 	}
-	b, err := svc.Register(ctx, "b@example.com", "correct-horse", "B")
+	b, err := testRegister(svc, ctx, "b@example.com", "correct-horse", "B")
 	if err != nil {
-		t.Fatalf("Register() error = %v", err)
+		t.Fatalf("register error = %v", err)
 	}
 
 	if err := svc.DeleteAccount(ctx, a.User.ID); err != nil {
@@ -418,5 +452,37 @@ func TestService_DeleteAccount_OfAnUnknownIDReturnsNotFound(t *testing.T) {
 	svc, _, _ := newTestService()
 	if err := svc.DeleteAccount(context.Background(), "no-such-user"); !errors.Is(err, users.ErrNotFound) {
 		t.Errorf("error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestService_Login_AcceptsThePhoneNumberInAnyLocalFormat(t *testing.T) {
+	svc, _, _ := newTestService()
+	ctx := context.Background()
+	hash, err := HashNewPassword("correct-horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateAccount(ctx, NewAccount{Phone: "+6281200000000", PasswordHash: hash, DisplayName: "Budi Santoso"}); err != nil {
+		t.Fatalf("CreateAccount() error = %v", err)
+	}
+	for _, id := range []string{"081200000000", "+62 812-0000-0000", "6281200000000"} {
+		if _, err := svc.Login(ctx, id, "correct-horse"); err != nil {
+			t.Errorf("Login(%q) error = %v, want success", id, err)
+		}
+	}
+	if _, err := svc.Login(ctx, "081200000000", "wrong-password"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("Login with a wrong password error = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+func TestService_CreateAccount_RejectsATakenPhoneAndAnEmptyEmailIsAllowed(t *testing.T) {
+	svc, _, _ := newTestService()
+	ctx := context.Background()
+	hash, _ := HashNewPassword("correct-horse")
+	if _, err := svc.CreateAccount(ctx, NewAccount{Phone: "081200000000", PasswordHash: hash, DisplayName: "Budi"}); err != nil {
+		t.Fatalf("first CreateAccount() error = %v", err)
+	}
+	if _, err := svc.CreateAccount(ctx, NewAccount{Phone: "+6281200000000", PasswordHash: hash, DisplayName: "Other"}); !errors.Is(err, users.ErrPhoneTaken) {
+		t.Fatalf("second CreateAccount() error = %v, want ErrPhoneTaken", err)
 	}
 }

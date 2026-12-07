@@ -105,7 +105,7 @@ func (s *PostgresMemberStore) Get(ctx context.Context, workspaceID, userID strin
 
 func (s *PostgresMemberStore) ListForWorkspace(ctx context.Context, workspaceID string) ([]MemberWithUser, error) {
 	const q = `
-		SELECT wm.workspace_id, wm.user_id, wm.role, wm.created_at, u.email, u.display_name
+		SELECT wm.workspace_id, wm.user_id, wm.role, wm.created_at, u.phone_e164, COALESCE(u.email, ''), u.display_name
 		FROM workspace_members wm
 		JOIN users u ON u.id = wm.user_id
 		WHERE wm.workspace_id = $1
@@ -121,7 +121,7 @@ func (s *PostgresMemberStore) ListForWorkspace(ctx context.Context, workspaceID 
 	for rows.Next() {
 		var mu MemberWithUser
 		var role string
-		if err := rows.Scan(&mu.WorkspaceID, &mu.UserID, &role, &mu.CreatedAt, &mu.Email, &mu.DisplayName); err != nil {
+		if err := rows.Scan(&mu.WorkspaceID, &mu.UserID, &role, &mu.CreatedAt, &mu.Phone, &mu.Email, &mu.DisplayName); err != nil {
 			return nil, err
 		}
 		mu.Role = Role(role)
@@ -175,34 +175,63 @@ func NewPostgresInviteStore(pool *pgxpool.Pool) *PostgresInviteStore {
 	return &PostgresInviteStore{pool: pool}
 }
 
+const inviteCols = `i.id, i.workspace_id, i.phone_e164, i.invited_by, i.expires_at, i.accepted_at, i.created_at`
+
 func (s *PostgresInviteStore) Create(ctx context.Context, i Invite) (Invite, error) {
-	const q = `
-		INSERT INTO workspace_invites (workspace_id, email, token_hash, invited_by, expires_at)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, workspace_id, email, token_hash, invited_by, expires_at, accepted_at, created_at
-	`
-	return scanInvite(s.pool.QueryRow(ctx, q, i.WorkspaceID, i.Email, i.TokenHash, i.InvitedBy, i.ExpiresAt))
-}
-
-func (s *PostgresInviteStore) GetByTokenHash(ctx context.Context, tokenHash string) (Invite, error) {
-	const q = `
-		SELECT id, workspace_id, email, token_hash, invited_by, expires_at, accepted_at, created_at
-		FROM workspace_invites WHERE token_hash = $1
-	`
-	i, err := scanInvite(s.pool.QueryRow(ctx, q, tokenHash))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Invite{}, ErrNotFound
-		}
-		return Invite{}, err
-	}
-	return i, nil
-}
-
-func (s *PostgresInviteStore) Accept(ctx context.Context, inviteID, userID string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return Invite{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+
+	// Lock the workspace row so two concurrent invites to one number
+	// serialise and the second extends the first instead of duplicating it.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE`, i.WorkspaceID); err != nil {
+		return Invite{}, err
+	}
+	out, err := scanInvite(tx.QueryRow(ctx, `
+		UPDATE workspace_invites i SET expires_at = $3
+		WHERE i.workspace_id = $1 AND i.phone_e164 = $2 AND i.accepted_at IS NULL AND i.expires_at > now()
+		RETURNING `+inviteCols, i.WorkspaceID, i.Phone, i.ExpiresAt))
+	if errors.Is(err, pgx.ErrNoRows) {
+		out, err = scanInvite(tx.QueryRow(ctx, `
+			INSERT INTO workspace_invites AS i (workspace_id, phone_e164, invited_by, expires_at)
+			VALUES ($1, $2, $3, $4)
+			RETURNING `+inviteCols, i.WorkspaceID, i.Phone, i.InvitedBy, i.ExpiresAt))
+	}
+	if err != nil {
+		return Invite{}, err
+	}
+	return out, tx.Commit(ctx)
+}
+
+func (s *PostgresInviteStore) ListPendingForUser(ctx context.Context, userID string) ([]Invite, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+inviteCols+`, w.name
+		FROM workspace_invites i
+		JOIN users u ON u.phone_e164 = i.phone_e164
+		JOIN workspaces w ON w.id = i.workspace_id
+		WHERE u.id = $1 AND i.accepted_at IS NULL AND i.expires_at > now()
+		ORDER BY i.created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Invite
+	for rows.Next() {
+		var i Invite
+		if err := rows.Scan(&i.ID, &i.WorkspaceID, &i.Phone, &i.InvitedBy, &i.ExpiresAt, &i.AcceptedAt, &i.CreatedAt, &i.WorkspaceName); err != nil {
+			return nil, err
+		}
+		out = append(out, i)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresInviteStore) Accept(ctx context.Context, inviteID, userID string) (string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
 
@@ -211,31 +240,32 @@ func (s *PostgresInviteStore) Accept(ctx context.Context, inviteID, userID strin
 	const claimQ = `
 		UPDATE workspace_invites i SET accepted_at = now()
 		FROM users u
-		WHERE i.id = $1 AND u.id = $2 AND u.email = i.email
+		WHERE i.id = $1 AND u.id = $2 AND u.phone_e164 = i.phone_e164
 		  AND i.accepted_at IS NULL AND i.expires_at > now()
 		RETURNING i.workspace_id
 	`
 	var workspaceID string
 	if err := tx.QueryRow(ctx, claimQ, inviteID, userID).Scan(&workspaceID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrInviteInvalid
+		var pgErr *pgconn.PgError
+		if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && pgErr.Code == "22P02") {
+			return "", ErrInviteInvalid
 		}
-		return err
+		return "", err
 	}
 
 	const memberQ = `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, $3)`
 	if _, err := tx.Exec(ctx, memberQ, workspaceID, userID, string(RoleMember)); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return ErrAlreadyAMember
+			return "", ErrAlreadyAMember
 		}
-		return err
+		return "", err
 	}
-	return tx.Commit(ctx)
+	return workspaceID, tx.Commit(ctx)
 }
 
 func scanInvite(row rowScanner) (Invite, error) {
 	var i Invite
-	err := row.Scan(&i.ID, &i.WorkspaceID, &i.Email, &i.TokenHash, &i.InvitedBy, &i.ExpiresAt, &i.AcceptedAt, &i.CreatedAt)
+	err := row.Scan(&i.ID, &i.WorkspaceID, &i.Phone, &i.InvitedBy, &i.ExpiresAt, &i.AcceptedAt, &i.CreatedAt)
 	return i, err
 }

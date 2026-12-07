@@ -41,7 +41,8 @@ type Member struct {
 // separately.
 type MemberWithUser struct {
 	Member
-	Email       string
+	Phone       string
+	Email       string // "" when the user has none
 	DisplayName string
 }
 
@@ -52,23 +53,19 @@ type WorkspaceWithRole struct {
 	Role Role
 }
 
-// Invite is a pending (or already-used) invitation to join a workspace by
-// email. The raw token is emailed to the invitee and never stored — only
-// its hash is, matching this codebase's existing refresh-token discipline
-// (internal/auth.RefreshToken).
+// Invite is a pending (or already-used) invitation to join a workspace,
+// addressed to a phone number (E.164). The invitee sees it in the app once
+// signed in with that number (their identity, proven over WhatsApp at
+// signup) and accepts it there; nothing is sent to them.
 type Invite struct {
-	ID          string
-	WorkspaceID string
-	Email       string
-	TokenHash   string
-	InvitedBy   string
-	ExpiresAt   time.Time
-	AcceptedAt  *time.Time
-	CreatedAt   time.Time
-}
-
-func (i Invite) isUsable(now time.Time) bool {
-	return i.AcceptedAt == nil && now.Before(i.ExpiresAt)
+	ID            string
+	WorkspaceID   string
+	WorkspaceName string // filled by listings only
+	Phone         string
+	InvitedBy     string
+	ExpiresAt     time.Time
+	AcceptedAt    *time.Time
+	CreatedAt     time.Time
 }
 
 // WorkspaceStore persists workspaces themselves.
@@ -94,12 +91,18 @@ type MemberStore interface {
 
 // InviteStore persists workspace invites.
 type InviteStore interface {
+	// Create inserts i, or, when an unused unexpired invite for the same
+	// workspace and phone exists, extends that one to i.ExpiresAt and
+	// returns it, so re-inviting never piles up duplicates.
 	Create(ctx context.Context, i Invite) (Invite, error)
-	GetByTokenHash(ctx context.Context, tokenHash string) (Invite, error)
+	// ListPendingForUser returns the unused, unexpired invites addressed to
+	// userID's phone, with WorkspaceName filled, newest first.
+	ListPendingForUser(ctx context.Context, userID string) ([]Invite, error)
 	// Accept atomically marks inviteID used and adds userID as a member, but
 	// only while the invite is unused, unexpired, and addressed to userID's
-	// email; otherwise nothing changes and it returns ErrInviteInvalid. It
-	// returns ErrAlreadyAMember if userID already belongs to the workspace.
-	// Two concurrent accepts of one invite therefore cannot both succeed.
-	Accept(ctx context.Context, inviteID, userID string) error
+	// phone; otherwise nothing changes and it returns ErrInviteInvalid (also
+	// for an id that is not a UUID). It returns ErrAlreadyAMember if userID
+	// already belongs to the workspace. Two concurrent accepts of one invite
+	// therefore cannot both succeed. On success it returns the workspace id.
+	Accept(ctx context.Context, inviteID, userID string) (string, error)
 }

@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-
-	"catetin-backend/internal/mail"
 )
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -33,10 +31,9 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		respondJSON(w, http.StatusNotFound, errorBody("not found"))
 	case errors.Is(err, ErrForbidden), errors.Is(err, ErrCannotRemoveOwner):
 		respondJSON(w, http.StatusForbidden, errorBody(err.Error()))
-	case errors.Is(err, ErrInvalidName), errors.Is(err, ErrInviteInvalid), errors.Is(err, ErrAlreadyAMember):
+	case errors.Is(err, ErrInvalidName), errors.Is(err, ErrInviteInvalid), errors.Is(err, ErrAlreadyAMember),
+		errors.Is(err, ErrInvalidPhone):
 		respondJSON(w, http.StatusBadRequest, errorBody(err.Error()))
-	case errors.Is(err, mail.ErrNotConfigured):
-		respondJSON(w, http.StatusServiceUnavailable, errorBody("invite email cannot be sent: email delivery is not configured"))
 	default:
 		respondJSON(w, http.StatusInternalServerError, errorBody("internal error"))
 	}

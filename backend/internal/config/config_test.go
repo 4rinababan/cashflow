@@ -327,3 +327,40 @@ func TestLoad_TrustedProxyCIDRsRejectsAnInvalidEntry(t *testing.T) {
 		})
 	}
 }
+
+func TestLoad_SignupWhatsAppNumber(t *testing.T) {
+	wa := map[string]string{
+		"DATABASE_URL":             "postgres://user:pass@localhost:5432/db",
+		"KIRIMDEV_API_KEY":         "k",
+		"KIRIMDEV_PHONE_NUMBER_ID": "p",
+		"KIRIMDEV_WEBHOOK_SECRET":  "s",
+	}
+	t.Run("E.164 with WhatsApp configured is accepted", func(t *testing.T) {
+		wa["SIGNUP_WHATSAPP_NUMBER"] = " +6281100000000 "
+		withEnv(t, wa, func() {
+			cfg, err := Load()
+			if err != nil || cfg.SignupWhatsAppNumber != "+6281100000000" {
+				t.Fatalf("Load() = %q, %v", cfg.SignupWhatsAppNumber, err)
+			}
+		})
+	})
+	t.Run("local format is rejected", func(t *testing.T) {
+		wa["SIGNUP_WHATSAPP_NUMBER"] = "081100000000"
+		withEnv(t, wa, func() {
+			if _, err := Load(); err == nil {
+				t.Fatal("Load() error = nil, want an error for a non-E.164 number")
+			}
+		})
+	})
+	t.Run("without the WhatsApp channel it is rejected", func(t *testing.T) {
+		withEnv(t, map[string]string{
+			"DATABASE_URL":           "postgres://user:pass@localhost:5432/db",
+			"KIRIMDEV_API_KEY":       "",
+			"SIGNUP_WHATSAPP_NUMBER": "+6281100000000",
+		}, func() {
+			if _, err := Load(); err == nil {
+				t.Fatal("Load() error = nil, want an error: signup needs the WhatsApp channel")
+			}
+		})
+	})
+}

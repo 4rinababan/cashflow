@@ -58,7 +58,7 @@ const (
 )
 
 const (
-	replyUnregistered    = "Nomor ini belum terdaftar di Catetin. Hubungi admin."
+	replyUnregistered    = "Nomor ini belum terdaftar di Catetin. Daftar lewat aplikasi Catetin."
 	replyFinishVerify    = "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Catetin."
 	replyPendingExpired  = "Pendaftaran nomor ini sudah kedaluwarsa. Minta admin memperpanjangnya."
 	replyUnsupportedKind = "Saat ini saya hanya bisa membaca teks dan foto struk."
@@ -100,7 +100,19 @@ type Worker struct {
 	idle  time.Duration
 	// sendTimeout is the per-attempt send bound; replaced in tests.
 	sendTimeout time.Duration
+	// signup, when set, gets text from numbers with no link first, so a
+	// "DAFTAR <code>" can confirm an app signup (see SetSignupVerifier).
+	signup SignupVerifier
 }
+
+// SignupVerifier confirms app signups by WhatsApp. handled=false means the
+// message is not a signup code and the normal unregistered reply applies.
+type SignupVerifier interface {
+	VerifyFromWhatsApp(ctx context.Context, fromPhone, body string) (reply string, handled bool, err error)
+}
+
+// SetSignupVerifier wires the signup flow in; call before Run.
+func (w *Worker) SetSignupVerifier(v SignupVerifier) { w.signup = v }
 
 func NewWorker(inbound InboundStore, links *LinkService, users UserLookup, engine *Engine, sender Sender, usage UsageStore, sessions SessionPurger, textLimit, photoLimit int, now func() time.Time) *Worker {
 	if now == nil {
@@ -254,6 +266,15 @@ func (w *Worker) decide(ctx context.Context, m InboundMessage) (outcome, error) 
 	}
 	link, err := w.links.FindOpenByPhone(ctx, phone)
 	if errors.Is(err, ErrNotFound) {
+		if w.signup != nil && m.Kind == KindText {
+			reply, handled, serr := w.signup.VerifyFromWhatsApp(ctx, phone, m.Body)
+			if serr != nil {
+				return outcome{}, fmt.Errorf("signup verify: %w", serr)
+			}
+			if handled {
+				return outcome{reply: reply}, nil
+			}
+		}
 		return w.unregistered(ctx, phone)
 	}
 	if err != nil {

@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+// signupNumberRe is E.164: "+", a non-zero digit, 7 to 14 more digits.
+var signupNumberRe = regexp.MustCompile(`^\+[1-9]\d{7,14}$`)
 
 // Config is the fully-resolved, validated set of settings the server needs to
 // start. Load returns an error rather than letting a bad value surface later
@@ -91,6 +95,10 @@ type Config struct {
 	KirimdevPhoneNumberID  string
 	KirimdevWebhookSecrets []string
 
+	// SignupWhatsAppNumber is the business WhatsApp number (E.164) new users
+	// send "DAFTAR <code>" to. Empty disables app signup (503).
+	SignupWhatsAppNumber string
+
 	// WorkersAI* configure Cloudflare Workers AI for text/vision parsing.
 	// WorkersAIVisionEndpoint empty means "derive from WorkersAIAccountID".
 	WorkersAIAccountID      string
@@ -142,6 +150,7 @@ func Load() (Config, error) {
 		KirimdevAPIKey:         os.Getenv("KIRIMDEV_API_KEY"),
 		KirimdevPhoneNumberID:  os.Getenv("KIRIMDEV_PHONE_NUMBER_ID"),
 		KirimdevWebhookSecrets: splitCSV(os.Getenv("KIRIMDEV_WEBHOOK_SECRET")),
+		SignupWhatsAppNumber:   strings.TrimSpace(os.Getenv("SIGNUP_WHATSAPP_NUMBER")),
 
 		WorkersAIAccountID:      os.Getenv("WORKERS_AI_ACCOUNT_ID"),
 		WorkersAIAPIToken:       os.Getenv("WORKERS_AI_API_TOKEN"),
@@ -190,6 +199,15 @@ func Load() (Config, error) {
 		}
 		if len(cfg.KirimdevWebhookSecrets) == 0 {
 			return Config{}, fmt.Errorf("KIRIMDEV_API_KEY is set but KIRIMDEV_WEBHOOK_SECRET is empty")
+		}
+	}
+
+	if cfg.SignupWhatsAppNumber != "" {
+		if !signupNumberRe.MatchString(cfg.SignupWhatsAppNumber) {
+			return Config{}, fmt.Errorf("SIGNUP_WHATSAPP_NUMBER must be E.164, e.g. +6281200000000")
+		}
+		if !cfg.WhatsAppEnabled() {
+			return Config{}, fmt.Errorf("SIGNUP_WHATSAPP_NUMBER is set but the KirimDev WhatsApp channel is not configured")
 		}
 	}
 

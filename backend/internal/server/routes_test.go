@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -15,9 +16,9 @@ import (
 
 	"catetin-backend/internal/auth"
 	"catetin-backend/internal/ledger"
-	"catetin-backend/internal/mail"
 	"catetin-backend/internal/receipts"
 	"catetin-backend/internal/reports"
+	"catetin-backend/internal/signup"
 	"catetin-backend/internal/users"
 	"catetin-backend/internal/workspaces"
 )
@@ -27,24 +28,38 @@ import (
 
 type memoryUserStore struct {
 	byEmail map[string]users.User
+	byPhone map[string]users.User
 	byID    map[string]users.User
 	nextID  int
 }
 
 func newMemoryUserStore() *memoryUserStore {
-	return &memoryUserStore{byEmail: map[string]users.User{}, byID: map[string]users.User{}}
+	return &memoryUserStore{byEmail: map[string]users.User{}, byPhone: map[string]users.User{}, byID: map[string]users.User{}}
 }
 
 func (m *memoryUserStore) Create(_ context.Context, u users.User) (users.User, error) {
-	if _, exists := m.byEmail[u.Email]; exists {
+	if _, exists := m.byPhone[u.Phone]; exists {
+		return users.User{}, users.ErrPhoneTaken
+	}
+	if _, exists := m.byEmail[u.Email]; exists && u.Email != "" {
 		return users.User{}, users.ErrEmailTaken
 	}
 	m.nextID++
 	u.ID = fmt.Sprintf("user-%d", m.nextID)
 	u.CreatedAt = time.Now()
-	m.byEmail[u.Email] = u
+	if u.Email != "" {
+		m.byEmail[u.Email] = u
+	}
+	m.byPhone[u.Phone] = u
 	m.byID[u.ID] = u
 	return u, nil
+}
+
+func (m *memoryUserStore) GetByPhone(_ context.Context, phone string) (users.User, error) {
+	if u, ok := m.byPhone[phone]; ok {
+		return u, nil
+	}
+	return users.User{}, users.ErrNotFound
 }
 
 func (m *memoryUserStore) GetByEmail(_ context.Context, email string) (users.User, error) {
@@ -68,6 +83,7 @@ func (m *memoryUserStore) Delete(_ context.Context, id string) error {
 	}
 	delete(m.byID, id)
 	delete(m.byEmail, u.Email)
+	delete(m.byPhone, u.Phone)
 	return nil
 }
 
@@ -246,7 +262,7 @@ func (s *memoryMemberStore) ListForWorkspace(_ context.Context, workspaceID stri
 		if !ok {
 			continue
 		}
-		result = append(result, workspaces.MemberWithUser{Member: m, Email: u.Email, DisplayName: u.DisplayName})
+		result = append(result, workspaces.MemberWithUser{Member: m, Phone: u.Phone, Email: u.Email, DisplayName: u.DisplayName})
 	}
 	return result, nil
 }
@@ -269,74 +285,56 @@ func (s *memoryMemberStore) ListForUser(_ context.Context, userID string) ([]wor
 type memoryInviteStore struct{ db *memoryWorkspaceDB }
 
 func (s *memoryInviteStore) Create(_ context.Context, i workspaces.Invite) (workspaces.Invite, error) {
-	i.ID = s.db.genID("invite")
-	i.CreatedAt = time.Now()
-	s.db.invites[i.TokenHash] = i
-	return i, nil
-}
-
-func (s *memoryInviteStore) GetByTokenHash(_ context.Context, tokenHash string) (workspaces.Invite, error) {
-	i, ok := s.db.invites[tokenHash]
-	if !ok {
-		return workspaces.Invite{}, workspaces.ErrNotFound
+	now := time.Now()
+	for id, old := range s.db.invites {
+		if old.WorkspaceID == i.WorkspaceID && old.Phone == i.Phone && old.AcceptedAt == nil && now.Before(old.ExpiresAt) {
+			old.ExpiresAt = i.ExpiresAt
+			s.db.invites[id] = old
+			return old, nil
+		}
 	}
+	i.ID = s.db.genID("invite")
+	i.CreatedAt = now
+	s.db.invites[i.ID] = i
 	return i, nil
 }
 
-func (s *memoryInviteStore) Accept(_ context.Context, inviteID, userID string) error {
+func (s *memoryInviteStore) ListPendingForUser(_ context.Context, userID string) ([]workspaces.Invite, error) {
 	u, ok := s.db.users.byID[userID]
 	if !ok {
-		return workspaces.ErrInviteInvalid
+		return nil, nil
 	}
-	for hash, i := range s.db.invites {
-		if i.ID != inviteID {
-			continue
+	var out []workspaces.Invite
+	for _, i := range s.db.invites {
+		if i.Phone == u.Phone && i.AcceptedAt == nil && time.Now().Before(i.ExpiresAt) {
+			i.WorkspaceName = s.db.workspaces[i.WorkspaceID].Name
+			out = append(out, i)
 		}
-		now := time.Now()
-		if i.AcceptedAt != nil || !now.Before(i.ExpiresAt) || u.Email != i.Email {
-			return workspaces.ErrInviteInvalid
-		}
-		for _, m := range s.db.members {
-			if m.WorkspaceID == i.WorkspaceID && m.UserID == userID {
-				return workspaces.ErrAlreadyAMember
-			}
-		}
-		i.AcceptedAt = &now
-		s.db.invites[hash] = i
-		s.db.members = append(s.db.members, workspaces.Member{
-			WorkspaceID: i.WorkspaceID, UserID: userID, Role: workspaces.RoleMember, CreatedAt: now,
-		})
-		return nil
 	}
-	return workspaces.ErrInviteInvalid
+	return out, nil
 }
 
-// fakeMailer records every message it's asked to send instead of opening a
-// real network connection — internal/mail's own tests already prove the real
-// SMTPMailer's wire protocol against a fake SMTP server.
-type fakeMailer struct{ sent []mail.Message }
-
-func (m *fakeMailer) Send(_ context.Context, msg mail.Message) error {
-	m.sent = append(m.sent, msg)
-	return nil
-}
-
-// inviteTokenFromEmail extracts the raw invite token from the "/invites/{token}"
-// link inviteEmail() builds — mirroring what a real invitee would get by
-// clicking the link in their inbox.
-func inviteTokenFromEmail(t *testing.T, body string) string {
-	t.Helper()
-	const marker = "/invites/"
-	idx := strings.Index(body, marker)
-	if idx == -1 {
-		t.Fatalf("invite email body has no /invites/ link: %s", body)
+func (s *memoryInviteStore) Accept(_ context.Context, inviteID, userID string) (string, error) {
+	u, ok := s.db.users.byID[userID]
+	if !ok {
+		return "", workspaces.ErrInviteInvalid
 	}
-	rest := body[idx+len(marker):]
-	end := strings.IndexAny(rest, `")`)
-	if end == -1 {
-		t.Fatalf("could not find end of invite token in: %s", rest)
+	i, ok := s.db.invites[inviteID]
+	now := time.Now()
+	if !ok || i.AcceptedAt != nil || !now.Before(i.ExpiresAt) || u.Phone != i.Phone {
+		return "", workspaces.ErrInviteInvalid
 	}
-	return rest[:end]
+	for _, m := range s.db.members {
+		if m.WorkspaceID == i.WorkspaceID && m.UserID == userID {
+			return "", workspaces.ErrAlreadyAMember
+		}
+	}
+	i.AcceptedAt = &now
+	s.db.invites[inviteID] = i
+	s.db.members = append(s.db.members, workspaces.Member{
+		WorkspaceID: i.WorkspaceID, UserID: userID, Role: workspaces.RoleMember, CreatedAt: now,
+	})
+	return i.WorkspaceID, nil
 }
 
 // ----- minimal in-memory ledger fakes: internal/ledger's own tests cover the
@@ -628,7 +626,24 @@ func newTestDeps(pinger Pinger) Deps {
 // the newTestDeps* helpers.
 var testPhotoAttacher ledger.PhotoAttacher
 
-func newTestDepsWithMailer(pinger Pinger, mailer mail.Mailer) (Deps, *memoryWorkspaceDB) {
+// testSignup is the signup service of the most recently built test deps; the
+// signup helpers use it to play the WhatsApp side ("DAFTAR <code>"). Router
+// tests do not run in parallel.
+var testSignup *signup.Service
+
+// testSignupNumber is the business WhatsApp number in test deps.
+const testSignupNumber = "+6281100000000"
+
+func newTestDepsWithWorkspaceDB(pinger Pinger) (Deps, *memoryWorkspaceDB) {
+	return buildTestDeps(pinger, 10)
+}
+
+func newTestDepsWithScanLimit(pinger Pinger, dailyScanLimit int) Deps {
+	deps, _ := buildTestDeps(pinger, dailyScanLimit)
+	return deps
+}
+
+func buildTestDeps(pinger Pinger, dailyScanLimit int) (Deps, *memoryWorkspaceDB) {
 	tokens := auth.NewTokenIssuer("test-signing-key-not-for-production")
 	userStore := newMemoryUserStore()
 	authService := auth.NewService(userStore, newMemoryRefreshStore(), tokens)
@@ -637,26 +652,26 @@ func newTestDepsWithMailer(pinger Pinger, mailer mail.Mailer) (Deps, *memoryWork
 	ledgerService := ledger.NewService(&memoryAccountStore{ledgerDB}, &memoryCategoryStore{ledgerDB}, &memoryTransactionStore{ledgerDB}, testPhotoAttacher)
 
 	wsDB := newMemoryWorkspaceDB(userStore)
-	workspaceService := workspaces.NewService(
-		&memoryWorkspaceStore{wsDB}, &memoryMemberStore{wsDB}, &memoryInviteStore{wsDB}, mailer,
-	)
-	workspaceService.AppBaseURL = "https://app.catetin.test"
+	workspaceService := workspaces.NewService(&memoryWorkspaceStore{wsDB}, &memoryMemberStore{wsDB}, &memoryInviteStore{wsDB})
 
-	authService.SetAfterRegister(func(ctx context.Context, userID, displayName string) {
-		ws, err := workspaceService.CreatePersonalWorkspace(ctx, userID, displayName)
+	authService.SetAfterRegister(func(ctx context.Context, u users.User) {
+		ws, err := workspaceService.CreatePersonalWorkspace(ctx, u.ID, u.DisplayName)
 		if err != nil {
 			return
 		}
-		_ = ledgerService.SeedDefaultCategories(ctx, ws.ID, userID)
+		_ = ledgerService.SeedDefaultCategories(ctx, ws.ID, u.ID)
 	})
 	authService.SetBeforeDeleteAccount(workspaceService.RemoveUserFromAllWorkspaces)
 
+	testSignup = signup.NewService(signup.NewMemoryStore(), authService, userStore, testSignupNumber, time.Now)
+
 	scanner := &stubScanner{draft: receipts.Draft{Merchant: "Test Merchant", TotalMinor: 1000, Currency: "IDR", Confidence: 0.9}}
-	receiptService := receipts.NewService(scanner, &memoryScanStore{}, 10)
+	receiptService := receipts.NewService(scanner, &memoryScanStore{}, dailyScanLimit)
 
 	return Deps{
 		Pinger:           pinger,
 		AuthService:      authService,
+		SignupService:    testSignup,
 		TokenIssuer:      tokens,
 		LedgerService:    ledgerService,
 		ReceiptService:   receiptService,
@@ -665,55 +680,51 @@ func newTestDepsWithMailer(pinger Pinger, mailer mail.Mailer) (Deps, *memoryWork
 	}, wsDB
 }
 
-func newTestDepsWithScanLimit(pinger Pinger, dailyScanLimit int) Deps {
-	tokens := auth.NewTokenIssuer("test-signing-key-not-for-production")
-	userStore := newMemoryUserStore()
-	authService := auth.NewService(userStore, newMemoryRefreshStore(), tokens)
+// phoneFor derives a stable, distinct test phone number from an email, so
+// tests can keep naming users by email.
+func phoneFor(email string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(email))
+	return fmt.Sprintf("+62812%08d", h.Sum32()%100000000)
+}
 
-	ledgerDB := newMemoryLedgerDB()
-	ledgerService := ledger.NewService(&memoryAccountStore{ledgerDB}, &memoryCategoryStore{ledgerDB}, &memoryTransactionStore{ledgerDB}, testPhotoAttacher)
-
-	wsDB := newMemoryWorkspaceDB(userStore)
-	workspaceService := workspaces.NewService(
-		&memoryWorkspaceStore{wsDB}, &memoryMemberStore{wsDB}, &memoryInviteStore{wsDB}, &fakeMailer{},
-	)
-
-	authService.SetAfterRegister(func(ctx context.Context, userID, displayName string) {
-		ws, err := workspaceService.CreatePersonalWorkspace(ctx, userID, displayName)
-		if err != nil {
-			return
-		}
-		_ = ledgerService.SeedDefaultCategories(ctx, ws.ID, userID)
-	})
-	authService.SetBeforeDeleteAccount(workspaceService.RemoveUserFromAllWorkspaces)
-
-	scanner := &stubScanner{draft: receipts.Draft{Merchant: "Test Merchant", TotalMinor: 1000, Currency: "IDR", Confidence: 0.9}}
-	receiptService := receipts.NewService(scanner, &memoryScanStore{}, dailyScanLimit)
-
-	return Deps{
-		Pinger:           pinger,
-		AuthService:      authService,
-		TokenIssuer:      tokens,
-		LedgerService:    ledgerService,
-		ReceiptService:   receiptService,
-		ReportsService:   reports.NewService(&memoryReportsStore{db: ledgerDB}),
-		WorkspaceService: workspaceService,
+// signupViaRouter runs the whole signup flow for email (phone from
+// phoneFor): start, the WhatsApp "DAFTAR <code>" from that phone, complete.
+// It returns the complete response recorder (200 with an auth body).
+func signupViaRouter(t *testing.T, router http.Handler, email, displayName string) *httptest.ResponseRecorder {
+	t.Helper()
+	phone := phoneFor(email)
+	body, _ := json.Marshal(map[string]string{"phone": phone, "displayName": displayName, "email": email, "password": "correct-horse"})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/auth/signup/start", bytes.NewReader(body)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("signup start status = %d, body=%s", rec.Code, rec.Body.String())
 	}
+	var started struct {
+		SignupID string `json:"signupId"`
+		Secret   string `json:"secret"`
+		Code     string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil {
+		t.Fatalf("decode signup start: %v", err)
+	}
+	if _, handled, err := testSignup.VerifyFromWhatsApp(context.Background(), phone, "DAFTAR "+started.Code); err != nil || !handled {
+		t.Fatalf("VerifyFromWhatsApp handled=%v err=%v", handled, err)
+	}
+	completeBody, _ := json.Marshal(map[string]string{"signupId": started.SignupID, "secret": started.Secret})
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/auth/signup/complete", bytes.NewReader(completeBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("signup complete status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	return rec
 }
 
 func TestRouter_RegisterThenMeReturnsTheSameUser(t *testing.T) {
 	deps := newTestDeps(fakePinger{})
 	router := NewRouter(deps)
 
-	registerBody, _ := json.Marshal(map[string]string{
-		"email": "ari@example.com", "password": "correct-horse", "displayName": "Ari",
-	})
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/auth/register", bytes.NewReader(registerBody)))
-
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("register status = %d, want %d, body=%s", rec.Code, http.StatusCreated, rec.Body.String())
-	}
+	rec := signupViaRouter(t, router, "ari@example.com", "Ari")
 
 	var registerResp struct {
 		AccessToken string `json:"accessToken"`
@@ -733,8 +744,8 @@ func TestRouter_RegisterThenMeReturnsTheSameUser(t *testing.T) {
 	if meRec.Code != http.StatusOK {
 		t.Fatalf("/auth/me status = %d, want %d, body=%s", meRec.Code, http.StatusOK, meRec.Body.String())
 	}
-	if !bytesContains(meRec.Body.Bytes(), "ari@example.com") {
-		t.Errorf("/auth/me body = %s, want it to contain the registered email", meRec.Body.String())
+	if !bytesContains(meRec.Body.Bytes(), "ari@example.com") || !bytesContains(meRec.Body.Bytes(), phoneFor("ari@example.com")) {
+		t.Errorf("/auth/me body = %s, want it to contain the registered email and phone", meRec.Body.String())
 	}
 }
 
@@ -754,9 +765,7 @@ func TestRouter_MeWithAnotherUsersTokenNeverReturnsTheWrongUser(t *testing.T) {
 	router := NewRouter(deps)
 
 	registerAs := func(email string) string {
-		body, _ := json.Marshal(map[string]string{"email": email, "password": "correct-horse", "displayName": "Name"})
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/auth/register", bytes.NewReader(body)))
+		rec := signupViaRouter(t, router, email, "Name")
 		var resp struct {
 			AccessToken string `json:"accessToken"`
 		}
@@ -813,12 +822,7 @@ func registerAndGetWorkspace(t *testing.T, router http.Handler, email string) (t
 
 func registerAndGetToken(t *testing.T, router http.Handler, email string) string {
 	t.Helper()
-	body, _ := json.Marshal(map[string]string{"email": email, "password": "correct-horse", "displayName": "Name"})
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/auth/register", bytes.NewReader(body)))
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("register status = %d, body=%s", rec.Code, rec.Body.String())
-	}
+	rec := signupViaRouter(t, router, email, "Name")
 	var resp struct {
 		AccessToken string `json:"accessToken"`
 	}
@@ -1115,8 +1119,7 @@ func TestRouter_DeleteMeRemovesTheAccountAndDoesNotAffectAnotherUser(t *testing.
 }
 
 func TestRouter_DeleteMeRemovesASolelyOwnedWorkspaceButNotASharedOne(t *testing.T) {
-	mailer := &fakeMailer{}
-	deps, wsDB := newTestDepsWithMailer(fakePinger{}, mailer)
+	deps, wsDB := newTestDepsWithWorkspaceDB(fakePinger{})
 	router := NewRouter(deps)
 
 	ownerToken, personalWsID := registerAndGetWorkspace(t, router, "solo-delete@example.com")
@@ -1208,8 +1211,7 @@ func TestRouter_CreateWorkspaceThenListIncludesItWithOwnerRole(t *testing.T) {
 }
 
 func TestRouter_InviteAcceptThenBothMembersShareTheSameLedger(t *testing.T) {
-	mailer := &fakeMailer{}
-	deps, _ := newTestDepsWithMailer(fakePinger{}, mailer)
+	deps, _ := newTestDepsWithWorkspaceDB(fakePinger{})
 	router := NewRouter(deps)
 
 	ownerToken, _ := registerAndGetWorkspace(t, router, "umkm-owner@example.com")
@@ -1227,26 +1229,28 @@ func TestRouter_InviteAcceptThenBothMembersShareTheSameLedger(t *testing.T) {
 		t.Fatalf("decode created workspace: %v", err)
 	}
 
-	inviteBody, _ := json.Marshal(map[string]string{"email": "umkm-member@example.com"})
-	inviteRec := httptest.NewRecorder()
-	inviteReq := httptest.NewRequest(http.MethodPost, "/workspaces/"+shared.ID+"/invites", bytes.NewReader(inviteBody))
-	inviteReq.Header.Set("Authorization", "Bearer "+ownerToken)
-	router.ServeHTTP(inviteRec, inviteReq)
-	if inviteRec.Code != http.StatusAccepted {
-		t.Fatalf("POST .../invites status = %d, body=%s", inviteRec.Code, inviteRec.Body.String())
+	// Owner invites by the member's phone, in local format.
+	inviteID := invitePhone(t, router, ownerToken, shared.ID, "0"+strings.TrimPrefix(phoneFor("umkm-member@example.com"), "+62"))
+	// Re-inviting the same number keeps one invite.
+	if again := invitePhone(t, router, ownerToken, shared.ID, phoneFor("umkm-member@example.com")); again != inviteID {
+		t.Fatalf("re-invite created invite %s, want the existing %s", again, inviteID)
 	}
-	if len(mailer.sent) != 1 {
-		t.Fatalf("len(mailer.sent) = %d, want exactly 1 invite email", len(mailer.sent))
-	}
-	token := inviteTokenFromEmail(t, mailer.sent[0].HTMLBody)
 
-	acceptBody, _ := json.Marshal(map[string]string{"token": token})
-	acceptRec := httptest.NewRecorder()
-	acceptReq := httptest.NewRequest(http.MethodPost, "/workspaces/invites/accept", bytes.NewReader(acceptBody))
-	acceptReq.Header.Set("Authorization", "Bearer "+memberToken)
-	router.ServeHTTP(acceptRec, acceptReq)
-	if acceptRec.Code != http.StatusOK {
-		t.Fatalf("POST /workspaces/invites/accept status = %d, body=%s", acceptRec.Code, acceptRec.Body.String())
+	// The member sees it in their own invite list...
+	mine := myInvites(t, router, memberToken)
+	if len(mine) != 1 || mine[0].ID != inviteID || mine[0].WorkspaceName != "Warung Ibu" {
+		t.Fatalf("member's invites = %+v, want the one invite to Warung Ibu", mine)
+	}
+	// ...the owner (another number) does not.
+	if got := myInvites(t, router, ownerToken); len(got) != 0 {
+		t.Fatalf("owner's invites = %+v, want none", got)
+	}
+
+	if rec := acceptInvite(router, memberToken, inviteID); rec.Code != http.StatusOK {
+		t.Fatalf("accept status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := acceptInvite(router, memberToken, inviteID); rec.Code != http.StatusBadRequest {
+		t.Fatalf("second accept status = %d, want 400", rec.Code)
 	}
 
 	// Owner posts an account into the shared workspace...
@@ -1273,8 +1277,7 @@ func TestRouter_InviteAcceptThenBothMembersShareTheSameLedger(t *testing.T) {
 }
 
 func TestRouter_InviteCannotBeAcceptedByAnotherAccount(t *testing.T) {
-	mailer := &fakeMailer{}
-	deps, _ := newTestDepsWithMailer(fakePinger{}, mailer)
+	deps, _ := newTestDepsWithWorkspaceDB(fakePinger{})
 	router := NewRouter(deps)
 
 	ownerToken, _ := registerAndGetWorkspace(t, router, "bind-owner@example.com")
@@ -1293,22 +1296,10 @@ func TestRouter_InviteCannotBeAcceptedByAnotherAccount(t *testing.T) {
 		t.Fatalf("decode created workspace: %v", err)
 	}
 
-	inviteBody, _ := json.Marshal(map[string]string{"email": "budi@example.com"})
-	inviteRec := httptest.NewRecorder()
-	inviteReq := httptest.NewRequest(http.MethodPost, "/workspaces/"+shared.ID+"/invites", bytes.NewReader(inviteBody))
-	inviteReq.Header.Set("Authorization", "Bearer "+ownerToken)
-	router.ServeHTTP(inviteRec, inviteReq)
-	if inviteRec.Code != http.StatusAccepted || len(mailer.sent) != 1 {
-		t.Fatalf("invite status = %d, emails = %d", inviteRec.Code, len(mailer.sent))
-	}
-	token := inviteTokenFromEmail(t, mailer.sent[0].HTMLBody)
+	inviteID := invitePhone(t, router, ownerToken, shared.ID, phoneFor("budi@example.com"))
 
-	// A leaked link must not let a different account join.
-	acceptBody, _ := json.Marshal(map[string]string{"token": token})
-	acceptRec := httptest.NewRecorder()
-	acceptReq := httptest.NewRequest(http.MethodPost, "/workspaces/invites/accept", bytes.NewReader(acceptBody))
-	acceptReq.Header.Set("Authorization", "Bearer "+otherToken)
-	router.ServeHTTP(acceptRec, acceptReq)
+	// A leaked invite id must not let a different account join.
+	acceptRec := acceptInvite(router, otherToken, inviteID)
 	if acceptRec.Code != http.StatusBadRequest {
 		t.Fatalf("accept by other account status = %d, want 400; body=%s", acceptRec.Code, acceptRec.Body.String())
 	}
@@ -1323,8 +1314,7 @@ func TestRouter_InviteCannotBeAcceptedByAnotherAccount(t *testing.T) {
 }
 
 func TestRouter_MemberCannotInviteOrRemoveMembers(t *testing.T) {
-	mailer := &fakeMailer{}
-	deps, wsDB := newTestDepsWithMailer(fakePinger{}, mailer)
+	deps, wsDB := newTestDepsWithWorkspaceDB(fakePinger{})
 	router := NewRouter(deps)
 
 	ownerToken, _ := registerAndGetWorkspace(t, router, "perm-owner@example.com")
@@ -1357,7 +1347,7 @@ func TestRouter_MemberCannotInviteOrRemoveMembers(t *testing.T) {
 		t.Fatalf("seed membership: %v", err)
 	}
 
-	inviteBody, _ := json.Marshal(map[string]string{"email": "someone-else@example.com"})
+	inviteBody, _ := json.Marshal(map[string]string{"phone": "+6281299999999"})
 	inviteRec := httptest.NewRecorder()
 	inviteReq := httptest.NewRequest(http.MethodPost, "/workspaces/"+shared.ID+"/invites", bytes.NewReader(inviteBody))
 	inviteReq.Header.Set("Authorization", "Bearer "+memberToken)
@@ -1578,4 +1568,56 @@ func TestRouter_KirimdevWebhookRegisteredOnlyWhenConfigured(t *testing.T) {
 	if w.Code != http.StatusTeapot {
 		t.Fatalf("configured: %d", w.Code)
 	}
+}
+
+// invitePhone has the owner invite phone to workspaceID and returns the
+// invite id.
+func invitePhone(t *testing.T, router http.Handler, ownerToken, workspaceID, phone string) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"phone": phone})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/workspaces/"+workspaceID+"/invites", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+ownerToken)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST .../invites status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var inv struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &inv); err != nil || inv.ID == "" {
+		t.Fatalf("decode invite: %v, body=%s", err, rec.Body.String())
+	}
+	return inv.ID
+}
+
+type listedInvite struct {
+	ID            string `json:"id"`
+	WorkspaceName string `json:"workspaceName"`
+}
+
+func myInvites(t *testing.T, router http.Handler, token string) []listedInvite {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/workspaces/invites", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /workspaces/invites status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Invites []listedInvite `json:"invites"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode invites: %v", err)
+	}
+	return resp.Invites
+}
+
+func acceptInvite(router http.Handler, token, inviteID string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/workspaces/invites/"+inviteID+"/accept", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	router.ServeHTTP(rec, req)
+	return rec
 }

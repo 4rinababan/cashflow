@@ -34,8 +34,8 @@ func scanLink(row pgx.Row) (Link, error) {
 
 func (s *PostgresLinkStore) Create(ctx context.Context, l Link) (Link, error) {
 	created, err := scanLink(s.pool.QueryRow(ctx, `
-		INSERT INTO whatsapp_links (phone_e164, user_id, workspace_id, default_account_id, status, verify_code_hash, verify_expires_at, verify_attempts)
-		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, $8)
+		INSERT INTO whatsapp_links (phone_e164, user_id, workspace_id, default_account_id, status, verify_code_hash, verify_expires_at, verify_attempts, activated_at)
+		VALUES ($1, $2, $3, $4, $5::text, NULLIF($6, ''), $7, $8, CASE WHEN $5::text = 'active' THEN now() END)
 		RETURNING `+linkCols,
 		l.PhoneE164, l.UserID, l.WorkspaceID, l.DefaultAccountID, string(l.Status), l.VerifyCodeHash, l.VerifyExpiresAt, l.VerifyAttempts))
 	var pgErr *pgconn.PgError

@@ -32,7 +32,7 @@ func TestPostgresRefreshTokenStore_RotateAndRevokeChain_Integration(t *testing.T
 	t.Cleanup(cleanup)
 
 	var userID string
-	if err := pool.QueryRow(ctx, `INSERT INTO users (email, password_hash, display_name) VALUES ('it-auth-refresh@example.com', 'x', 'Budi Santoso') RETURNING id`).Scan(&userID); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO users (phone_e164, email, password_hash, display_name) VALUES ('+6281299910001', 'it-auth-refresh@example.com', 'x', 'Budi Santoso') RETURNING id`).Scan(&userID); err != nil {
 		t.Fatal(err)
 	}
 	store := NewPostgresRefreshTokenStore(pool)

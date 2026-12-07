@@ -18,12 +18,12 @@ import (
 	"catetin-backend/internal/auth"
 	"catetin-backend/internal/config"
 	"catetin-backend/internal/ledger"
-	"catetin-backend/internal/mail"
 	"catetin-backend/internal/platform/db"
 	"catetin-backend/internal/receipts"
 	"catetin-backend/internal/receiptstore"
 	"catetin-backend/internal/reports"
 	"catetin-backend/internal/server"
+	"catetin-backend/internal/signup"
 	"catetin-backend/internal/users"
 	"catetin-backend/internal/whatsapp"
 	"catetin-backend/internal/workspaces"
@@ -103,46 +103,42 @@ func run() error {
 		photoAttacher,
 	)
 
-	var mailer mail.Mailer = mail.NoopMailer{}
-	if cfg.SMTPPassword != "" {
-		mailer = mail.NewSMTPMailer(mail.SMTPConfig{
-			Host:        cfg.SMTPHost,
-			Port:        cfg.SMTPPort,
-			Username:    cfg.SMTPUsername,
-			Password:    cfg.SMTPPassword,
-			FromAddress: cfg.SMTPFromAddress,
-			FromName:    cfg.SMTPFromName,
-			ImplicitTLS: cfg.SMTPImplicitTLS,
-		})
-	} else if cfg.Env == "production" {
-		// Invites answer 503 rather than claiming an email went out.
-		mailer = mail.DisabledMailer{}
-		slog.Warn("SMTP_PASSWORD not set — workspace invites are disabled until SMTP is configured")
-	} else {
-		slog.Warn("SMTP_PASSWORD not set — workspace invite emails are not sent (development)")
-	}
-
 	workspaceService := workspaces.NewService(
 		workspaces.NewPostgresWorkspaceStore(pool),
 		workspaces.NewPostgresMemberStore(pool),
 		workspaces.NewPostgresInviteStore(pool),
-		mailer,
 	)
-	workspaceService.AppBaseURL = cfg.AppBaseURL
+
+	linkService := whatsapp.NewLinkService(whatsapp.NewPostgresLinkStore(pool), userStore, workspaceService, ledgerService, time.Now)
 
 	// Every new user gets a personal workspace automatically (solo use needs
-	// no extra setup), then it's seeded with the default category set —
-	// sharing beyond it is opt-in via a workspace invite (internal/workspaces).
-	authService.SetAfterRegister(func(ctx context.Context, userID, displayName string) {
-		ws, err := workspaceService.CreatePersonalWorkspace(ctx, userID, displayName)
+	// no extra setup), seeded with the default category set and one IDR
+	// "Kas" account. Their signup phone, already proven over WhatsApp, is
+	// then linked to that account so they can record by chat right away.
+	// Sharing beyond it is opt-in via a workspace invite (internal/workspaces).
+	authService.SetAfterRegister(func(ctx context.Context, u users.User) {
+		ws, err := workspaceService.CreatePersonalWorkspace(ctx, u.ID, u.DisplayName)
 		if err != nil {
-			slog.Error("create personal workspace failed", "user_id", userID, "error", err)
+			slog.Error("create personal workspace failed", "user_id", u.ID, "error", err)
 			return
 		}
-		if err := ledgerService.SeedDefaultCategories(ctx, ws.ID, userID); err != nil {
+		if err := ledgerService.SeedDefaultCategories(ctx, ws.ID, u.ID); err != nil {
 			slog.Error("seed default categories failed", "workspace_id", ws.ID, "error", err)
 		}
+		acc, err := ledgerService.CreateAccount(ctx, ws.ID, u.ID, "Kas", "IDR")
+		if err != nil {
+			slog.Error("create default account failed", "workspace_id", ws.ID, "error", err)
+			return
+		}
+		if _, err := linkService.CreateActive(ctx, u.Phone, u.ID, ws.ID, acc.ID); err != nil {
+			slog.Error("link signup phone to whatsapp failed", "user_id", u.ID, "error", err)
+		}
 	})
+
+	signupService := signup.NewService(signup.NewPostgresStore(pool), authService, userStore, cfg.SignupWhatsAppNumber, time.Now)
+	if cfg.SignupWhatsAppNumber == "" {
+		slog.Warn("SIGNUP_WHATSAPP_NUMBER not set — POST /auth/signup/start will return 503")
+	}
 	authService.SetBeforeDeleteAccount(workspaceService.RemoveUserFromAllWorkspaces)
 
 	// Vision chain: Workers AI first (when an account is configured), Gemini
@@ -175,8 +171,6 @@ func run() error {
 	}
 
 	reportsService := reports.NewService(reports.NewPostgresStore(pool))
-
-	linkService := whatsapp.NewLinkService(whatsapp.NewPostgresLinkStore(pool), userStore, workspaceService, ledgerService, time.Now)
 
 	var adminService *admin.Service
 	var whatsappAdmin *admin.WhatsAppHandler
@@ -226,6 +220,7 @@ func run() error {
 		)
 		worker := whatsapp.NewWorker(inbound, linkService, userStore, engine, kirimdev,
 			whatsapp.NewPostgresUsageStore(pool), sessions, cfg.WADailyTextLimit, cfg.WADailyPhotoLimit, time.Now)
+		worker.SetSignupVerifier(signupService)
 		background.Add(1)
 		go func() {
 			defer background.Done()
@@ -244,6 +239,7 @@ func run() error {
 	srv := server.New(cfg.Port, server.Deps{
 		Pinger:           pool,
 		AuthService:      authService,
+		SignupService:    signupService,
 		TokenIssuer:      tokenIssuer,
 		LedgerService:    ledgerService,
 		ReceiptService:   receiptService,

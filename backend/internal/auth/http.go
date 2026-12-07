@@ -27,12 +27,16 @@ func errorBody(message string) map[string]string {
 	return map[string]string{"error": message}
 }
 
+// WriteServiceError maps an auth/users error to its HTTP response; exported
+// for the signup and passkey handlers.
+func WriteServiceError(w http.ResponseWriter, err error) { writeServiceError(w, err) }
+
 // writeServiceError maps a Service error to the right HTTP status. Unknown
 // errors become a generic 500 — never leak internals to the client.
 func writeServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrInvalidCredentials):
-		respondJSON(w, http.StatusUnauthorized, errorBody("invalid email or password"))
+		respondJSON(w, http.StatusUnauthorized, errorBody("invalid phone/email or password"))
 	case errors.Is(err, ErrInvalidToken):
 		respondJSON(w, http.StatusUnauthorized, errorBody("invalid or expired token"))
 	case errors.Is(err, ErrPasswordTooShort):
@@ -41,8 +45,12 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		respondJSON(w, http.StatusBadRequest, errorBody("displayName is required"))
 	case errors.Is(err, users.ErrInvalidEmail):
 		respondJSON(w, http.StatusBadRequest, errorBody("invalid email address"))
+	case errors.Is(err, users.ErrInvalidPhone):
+		respondJSON(w, http.StatusBadRequest, errorBody("invalid phone number"))
 	case errors.Is(err, users.ErrEmailTaken):
 		respondJSON(w, http.StatusConflict, errorBody("email already registered"))
+	case errors.Is(err, users.ErrPhoneTaken):
+		respondJSON(w, http.StatusConflict, errorBody("phone number already registered"))
 	case errors.Is(err, users.ErrNotFound):
 		respondJSON(w, http.StatusNotFound, errorBody("user not found"))
 	default:
