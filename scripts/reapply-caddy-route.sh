@@ -65,14 +65,14 @@ if on_network "$CADDY_CONTAINER" catetin_default \
 fi
 
 CURL_IMAGE="curlimages/curl:8.11.1"
-admin() { # admin <curl args...>: call Caddy's admin API, stdin passed through
+admin() { # admin <curl args...>: call Caddy's admin API; stdin is passed through, so GETs redirect it from /dev/null
   docker run --rm -i --network "container:$CADDY_CONTAINER" "$CURL_IMAGE" -sS "$@"
 }
 ADMIN_ID="http://127.0.0.1:2019/id/$ROUTE_ID"
 
-if admin -f -o /dev/null "$ADMIN_ID" 2>/dev/null; then
+if admin -f -o /dev/null "$ADMIN_ID" </dev/null 2>/dev/null; then
   # Compare as JSON (Caddy may reorder keys), so an unchanged route is left alone.
-  if admin -f "$ADMIN_ID" | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin) != json.load(open(sys.argv[1])))' "$ROUTE_FILE"; then
+  if admin -f "$ADMIN_ID" </dev/null | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin) != json.load(open(sys.argv[1])))' "$ROUTE_FILE"; then
     echo "Route $ROUTE_ID already up to date — nothing to do."
     exit 0
   fi
