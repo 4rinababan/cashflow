@@ -111,8 +111,10 @@ the `rxtrade` project:
      and rxtrade's MT5 EA and vps-agent requests got 404s from Catetin.
      The reapply script now refuses (and detaches) if `api` inside Caddy
      could resolve to Catetin.
-2. A route with Caddy id `catetin-api` for `api.catetin.online` and
-   `api.laburaku.com → reverse_proxy catetin-api-1:8080`
+2. A route with Caddy id `catetin-api` for `api.catetin.online`,
+   `api.laburaku.com` and the single path
+   `catetin.online/.well-known/assetlinks.json` (needed for passkeys, see
+   below) `→ reverse_proxy catetin-api-1:8080`
    (`catetin-caddy-route.json`) is added to Caddy's **running** config via
    its admin API (`http://127.0.0.1:2019`, reachable only inside the
    container's network namespace — the script runs a throwaway
@@ -187,6 +189,34 @@ links). This file is **not** part of the git clone and is **not**
 recreated by `deploy-vps.sh` — it was set up once by hand and survives
 every `git reset --hard` deploy untouched (it's git-ignored, so a hard
 reset never touches it).
+
+## Phone signup and passkeys
+
+Keys in `~/catetin/.env` (none of them are secret):
+
+- `SIGNUP_WHATSAPP_NUMBER`: the KirimDev business number in E.164
+  (`+62…`). New users send `DAFTAR <code>` to it. Needs the `KIRIMDEV_*`
+  keys; startup fails if it is set without them. Empty: signup answers 503.
+- `WEBAUTHN_RP_ID=catetin.online` and `WEBAUTHN_ORIGINS=https://catetin.online`.
+  Empty RP ID: passkey routes answer 503.
+- `ANDROID_CERT_SHA256`: comma-separated SHA-256 fingerprints of the
+  certificates the Android app is signed with. For a Play Store build this
+  is the **app signing key** (Play Console → Test and release → App
+  integrity → App signing), not only the upload key. Add the upload key
+  and the debug key too while sideloaded APKs are in use
+  (`keytool -list -v -keystore <file>` prints "SHA256:"). Each one becomes
+  an allowed origin `android:apk-key-hash:<base64url>` and is listed in
+  `/.well-known/assetlinks.json`.
+
+Android only offers a passkey for `catetin.online` when
+`https://catetin.online/.well-known/assetlinks.json` returns that file.
+`catetin.online` must therefore resolve to this VPS through Cloudflare
+(proxied A record), and the `catetin-api` Caddy route above forwards that one
+path to the API. Check after a deploy:
+
+```bash
+curl -s https://catetin.online/.well-known/assetlinks.json
+```
 
 ## WhatsApp channel (KirimDev, Workers AI, R2)
 

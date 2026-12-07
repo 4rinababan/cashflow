@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func withEnv(t *testing.T, kv map[string]string, fn func()) {
 	t.Helper()
@@ -363,4 +366,47 @@ func TestLoad_SignupWhatsAppNumber(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestLoad_PasskeyConfig(t *testing.T) {
+	const fp = "ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89"
+	base := func(extra map[string]string) map[string]string {
+		m := map[string]string{"DATABASE_URL": "postgres://user:pass@localhost:5432/db"}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	t.Run("fingerprints are normalized and become android origins", func(t *testing.T) {
+		withEnv(t, base(map[string]string{
+			"WEBAUTHN_RP_ID": "Catetin.Online", "WEBAUTHN_ORIGINS": "https://catetin.online",
+			"ANDROID_CERT_SHA256": strings.ReplaceAll(fp, ":", ""),
+		}), func() {
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.WebAuthnRPID != "catetin.online" || cfg.AndroidCertSHA256[0] != strings.ToUpper(fp) {
+				t.Fatalf("rp = %q, fp = %v", cfg.WebAuthnRPID, cfg.AndroidCertSHA256)
+			}
+			want := "android:apk-key-hash:q83vASNFZ4mrze8BI0VniavN7wEjRWeJq83vASNFZ4k"
+			if got := cfg.AndroidOrigins(); len(got) != 1 || got[0] != want {
+				t.Fatalf("AndroidOrigins = %v, want [%s]", got, want)
+			}
+		})
+	})
+	for name, env := range map[string]map[string]string{
+		"short fingerprint":       {"ANDROID_CERT_SHA256": "AB:CD"},
+		"http origin":             {"WEBAUTHN_RP_ID": "catetin.online", "WEBAUTHN_ORIGINS": "http://catetin.online"},
+		"origin with a path":      {"WEBAUTHN_RP_ID": "catetin.online", "WEBAUTHN_ORIGINS": "https://catetin.online/app"},
+		"rp id without an origin": {"WEBAUTHN_RP_ID": "catetin.online"},
+	} {
+		t.Run(name+" is rejected", func(t *testing.T) {
+			withEnv(t, base(env), func() {
+				if _, err := Load(); err == nil {
+					t.Fatal("Load() error = nil")
+				}
+			})
+		})
+	}
 }

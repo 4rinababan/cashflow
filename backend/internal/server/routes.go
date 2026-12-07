@@ -9,6 +9,7 @@ import (
 	"catetin-backend/internal/admin"
 	"catetin-backend/internal/auth"
 	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/passkey"
 	"catetin-backend/internal/receipts"
 	"catetin-backend/internal/reports"
 	"catetin-backend/internal/signup"
@@ -42,6 +43,12 @@ type Deps struct {
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For is
 	// believed when rate limiting by client IP. Empty: RemoteAddr only.
 	TrustedProxies []netip.Prefix
+	// PasskeyService is nil when WEBAUTHN_RP_ID is unset; the passkey routes
+	// then answer 503.
+	PasskeyService *passkey.Service
+	// AndroidCertSHA256 are the app's signing-certificate fingerprints for
+	// /.well-known/assetlinks.json; empty leaves that route unregistered.
+	AndroidCertSHA256 []string
 }
 
 // NewRouter builds the full request handler: routes wrapped in the standard
@@ -72,6 +79,18 @@ func NewRouter(deps Deps) http.Handler {
 	mux.Handle("POST /auth/logout", requireAuth(auth.LogoutHandler(deps.AuthService)))
 	mux.Handle("GET /auth/me", requireAuth(auth.MeHandler(deps.AuthService)))
 	mux.Handle("DELETE /auth/me", requireAuth(auth.DeleteMeHandler(deps.AuthService)))
+
+	// Passkeys: a signed-in user adds or removes them; signing in with one
+	// is public and shares the strict auth limiter.
+	mux.Handle("POST /auth/passkeys/register/begin", requireAuth(passkey.BeginRegistrationHandler(deps.PasskeyService)))
+	mux.Handle("POST /auth/passkeys/register/finish", requireAuth(passkey.FinishRegistrationHandler(deps.PasskeyService)))
+	mux.Handle("GET /auth/passkeys", requireAuth(passkey.ListHandler(deps.PasskeyService)))
+	mux.Handle("DELETE /auth/passkeys/{id}", requireAuth(passkey.DeleteHandler(deps.PasskeyService)))
+	mux.Handle("POST /auth/passkeys/login/begin", withRateLimit(authLimiter, ips, passkey.BeginLoginHandler(deps.PasskeyService)))
+	mux.Handle("POST /auth/passkeys/login/finish", withRateLimit(authLimiter, ips, passkey.FinishLoginHandler(deps.PasskeyService)))
+	if len(deps.AndroidCertSHA256) > 0 {
+		mux.Handle("GET /.well-known/assetlinks.json", assetLinksHandler(deps.AndroidCertSHA256))
+	}
 
 	// Workspace management itself — create/list/rename, membership, invites.
 	// Each handler resolves and verifies the {id} workspace itself (owner vs.

@@ -67,6 +67,28 @@ DELETE /auth/me       Authorization: Bearer <accessToken>                      -
   as an active WhatsApp number — auth never imports ledger directly, keeping
   the dependency one-way.
 
+## Passkeys
+
+```
+POST   /auth/passkeys/register/begin    signed in -> 200 {ceremonyId, publicKey}
+POST   /auth/passkeys/register/finish   signed in, {ceremonyId, name?, credential} -> 201 {id, name, createdAt}
+GET    /auth/passkeys                   signed in -> 200 {passkeys: [{id, name, createdAt, lastUsedAt?}]}
+DELETE /auth/passkeys/{id}              signed in, own only -> 204
+POST   /auth/passkeys/login/begin       public -> 200 {ceremonyId, publicKey}
+POST   /auth/passkeys/login/finish      public, {ceremonyId, credential} -> 200 {user, accessToken, ...}
+GET    /.well-known/assetlinks.json     public, only when ANDROID_CERT_SHA256 is set
+```
+
+`publicKey` goes to the platform authenticator unchanged (Android Credential
+Manager's request JSON, or `navigator.credentials` on the web); `credential`
+is its JSON reply. Passkeys are discoverable (resident key and user
+verification required), so login names no account: the passkey's user handle
+is the account id. A ceremony is single use and lasts 5 minutes; at most 10
+passkeys per account; a sign counter that goes backwards is rejected as a
+possible clone. Library: `github.com/go-webauthn/webauthn` (needs Go 1.26).
+Config: `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS`, `ANDROID_CERT_SHA256` (see
+`../env.example`); unset RP ID means every passkey route answers 503.
+
 ## Workspace invites (by phone)
 
 ```

@@ -4,8 +4,12 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -98,6 +102,16 @@ type Config struct {
 	// SignupWhatsAppNumber is the business WhatsApp number (E.164) new users
 	// send "DAFTAR <code>" to. Empty disables app signup (503).
 	SignupWhatsAppNumber string
+
+	// WebAuthnRPID is the domain passkeys are bound to (e.g. catetin.online);
+	// empty turns passkeys off (503). WebAuthnOrigins are the https web
+	// origins allowed to use it. AndroidCertSHA256 are the Android app's
+	// signing-certificate SHA-256 fingerprints ("AB:CD:…", upper case): they
+	// are published in /.well-known/assetlinks.json and become the app's
+	// "android:apk-key-hash:" origins (see AndroidOrigins).
+	WebAuthnRPID      string
+	WebAuthnOrigins   []string
+	AndroidCertSHA256 []string
 
 	// WorkersAI* configure Cloudflare Workers AI for text/vision parsing.
 	// WorkersAIVisionEndpoint empty means "derive from WorkersAIAccountID".
@@ -211,6 +225,10 @@ func Load() (Config, error) {
 		}
 	}
 
+	if err := loadPasskeyConfig(&cfg); err != nil {
+		return Config{}, err
+	}
+
 	smtpPortRaw := getEnv("SMTP_PORT", "465")
 	smtpPort, err := strconv.Atoi(smtpPortRaw)
 	if err != nil {
@@ -284,6 +302,49 @@ func positiveIntEnv(key, fallback string) (int, error) {
 }
 
 // splitCSV splits on commas, trims spaces and drops empty items.
+// loadPasskeyConfig reads WEBAUTHN_RP_ID, WEBAUTHN_ORIGINS and
+// ANDROID_CERT_SHA256. A fingerprint is 32 hex bytes, colons optional; it is
+// kept as upper-case "AB:CD:…", the form assetlinks.json expects.
+func loadPasskeyConfig(cfg *Config) error {
+	cfg.WebAuthnRPID = strings.ToLower(strings.TrimSpace(os.Getenv("WEBAUTHN_RP_ID")))
+	cfg.WebAuthnOrigins = splitCSV(os.Getenv("WEBAUTHN_ORIGINS"))
+	for _, raw := range splitCSV(os.Getenv("ANDROID_CERT_SHA256")) {
+		hexDigits := strings.ToUpper(strings.ReplaceAll(raw, ":", ""))
+		b, err := hex.DecodeString(hexDigits)
+		if err != nil || len(b) != sha256.Size {
+			return fmt.Errorf("ANDROID_CERT_SHA256 entry is not a SHA-256 fingerprint (32 hex bytes)")
+		}
+		pairs := make([]string, len(b))
+		for i, x := range b {
+			pairs[i] = fmt.Sprintf("%02X", x)
+		}
+		cfg.AndroidCertSHA256 = append(cfg.AndroidCertSHA256, strings.Join(pairs, ":"))
+	}
+	for _, o := range cfg.WebAuthnOrigins {
+		u, err := url.Parse(o)
+		local := u != nil && u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")
+		if err != nil || u.Host == "" || u.Path != "" || (u.Scheme != "https" && !(local && cfg.Env == "development")) {
+			return fmt.Errorf("WEBAUTHN_ORIGINS entry %q must be an https origin like https://catetin.online", o)
+		}
+	}
+	if cfg.WebAuthnRPID != "" && len(cfg.WebAuthnOrigins) == 0 && len(cfg.AndroidCertSHA256) == 0 {
+		return fmt.Errorf("WEBAUTHN_RP_ID is set but neither WEBAUTHN_ORIGINS nor ANDROID_CERT_SHA256 is")
+	}
+	return nil
+}
+
+// AndroidOrigins are the WebAuthn origins Android reports for the app:
+// "android:apk-key-hash:" + base64url (no padding) of each signing
+// certificate's SHA-256.
+func (c Config) AndroidOrigins() []string {
+	out := make([]string, 0, len(c.AndroidCertSHA256))
+	for _, fp := range c.AndroidCertSHA256 {
+		b, _ := hex.DecodeString(strings.ReplaceAll(fp, ":", "")) // validated in Load
+		out = append(out, "android:apk-key-hash:"+base64.RawURLEncoding.EncodeToString(b))
+	}
+	return out
+}
+
 func splitCSV(raw string) []string {
 	var out []string
 	for _, part := range strings.Split(raw, ",") {

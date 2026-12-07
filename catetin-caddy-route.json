@@ -1,6 +1,9 @@
 {
   "@id": "catetin-api",
-  "match": [{"host": ["api.catetin.online", "api.laburaku.com"]}],
+  "match": [
+    {"host": ["api.catetin.online", "api.laburaku.com"]},
+    {"host": ["catetin.online"], "path": ["/.well-known/assetlinks.json"]}
+  ],
   "handle": [
     {
       "handler": "reverse_proxy",

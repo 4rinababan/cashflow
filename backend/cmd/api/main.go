@@ -18,6 +18,7 @@ import (
 	"catetin-backend/internal/auth"
 	"catetin-backend/internal/config"
 	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/passkey"
 	"catetin-backend/internal/platform/db"
 	"catetin-backend/internal/receipts"
 	"catetin-backend/internal/receiptstore"
@@ -135,6 +136,18 @@ func run() error {
 		}
 	})
 
+	var passkeyService *passkey.Service
+	if cfg.WebAuthnRPID != "" {
+		origins := append(append([]string{}, cfg.WebAuthnOrigins...), cfg.AndroidOrigins()...)
+		passkeyService, err = passkey.NewService(passkey.Config{RPID: cfg.WebAuthnRPID, Origins: origins},
+			passkey.NewPostgresStore(pool), userStore, authService, time.Now)
+		if err != nil {
+			return fmt.Errorf("init passkeys: %w", err)
+		}
+	} else {
+		slog.Warn("WEBAUTHN_RP_ID not set — passkey routes will return 503")
+	}
+
 	signupService := signup.NewService(signup.NewPostgresStore(pool), authService, userStore, cfg.SignupWhatsAppNumber, time.Now)
 	if cfg.SignupWhatsAppNumber == "" {
 		slog.Warn("SIGNUP_WHATSAPP_NUMBER not set — POST /auth/signup/start will return 503")
@@ -237,21 +250,23 @@ func run() error {
 	}
 
 	srv := server.New(cfg.Port, server.Deps{
-		Pinger:           pool,
-		AuthService:      authService,
-		SignupService:    signupService,
-		TokenIssuer:      tokenIssuer,
-		LedgerService:    ledgerService,
-		ReceiptService:   receiptService,
-		ReportsService:   reportsService,
-		WorkspaceService: workspaceService,
-		ReceiptURLs:      receiptURLs,
-		AdminService:     adminService,
-		AdminUser:        cfg.AdminUser,
-		AdminPassword:    cfg.AdminPassword,
-		WhatsAppAdmin:    whatsappAdmin,
-		WhatsAppWebhook:  whatsappWebhook,
-		TrustedProxies:   cfg.TrustedProxyCIDRs,
+		Pinger:            pool,
+		AuthService:       authService,
+		SignupService:     signupService,
+		PasskeyService:    passkeyService,
+		TokenIssuer:       tokenIssuer,
+		LedgerService:     ledgerService,
+		ReceiptService:    receiptService,
+		ReportsService:    reportsService,
+		WorkspaceService:  workspaceService,
+		ReceiptURLs:       receiptURLs,
+		AdminService:      adminService,
+		AdminUser:         cfg.AdminUser,
+		AdminPassword:     cfg.AdminPassword,
+		WhatsAppAdmin:     whatsappAdmin,
+		WhatsAppWebhook:   whatsappWebhook,
+		TrustedProxies:    cfg.TrustedProxyCIDRs,
+		AndroidCertSHA256: cfg.AndroidCertSHA256,
 	})
 
 	errCh := make(chan error, 1)
