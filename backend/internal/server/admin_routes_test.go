@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"catetin-backend/internal/admin"
+	"catetin-backend/internal/notifications"
 )
 
 func adminTestDeps() Deps {
@@ -78,5 +79,55 @@ func TestRouter_AdminIsRateLimitedBeforeThePasswordCheck(t *testing.T) {
 	}
 	if last != http.StatusTooManyRequests {
 		t.Errorf("21st guess: status = %d, want 429", last)
+	}
+}
+
+// The user notification routes need a token; the push key is public and
+// answers 503 while Web Push is off. The store is never reached here.
+func TestRouter_NotificationRoutesRequireAuth(t *testing.T) {
+	deps := newTestDeps(fakePinger{})
+	deps.Notifications = notifications.NewPostgresStore(nil)
+	router := NewRouter(deps)
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodGet, "/notifications"},
+		{http.MethodGet, "/notifications/popup"},
+		{http.MethodPost, "/notifications/read-all"},
+		{http.MethodPost, "/notifications/11111111-1111-1111-1111-111111111111/read"},
+		{http.MethodPost, "/push/web/subscriptions"},
+		{http.MethodDelete, "/push/web/subscriptions"},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s = %d, want 401", rt.method, rt.path, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/push/web/key", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("push key without VAPID = %d, want 503", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/broadcast-images/not-a-uuid", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("bad image id = %d, want 404", rec.Code)
+	}
+}
+
+func TestRouter_BroadcastAdminRequiresBasicAuth(t *testing.T) {
+	deps := adminTestDeps()
+	deps.BroadcastAdmin = admin.NewBroadcastHandler(deps.AdminService, nil)
+	router := NewRouter(deps)
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodGet, "/admin/broadcasts"},
+		{http.MethodGet, "/admin/broadcasts/new"},
+		{http.MethodPost, "/admin/broadcasts"},
+		{http.MethodPost, "/admin/broadcasts/11111111-1111-1111-1111-111111111111/send"},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s = %d, want 401", rt.method, rt.path, rec.Code)
+		}
 	}
 }

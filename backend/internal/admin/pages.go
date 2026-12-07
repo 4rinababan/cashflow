@@ -100,7 +100,7 @@ func AIPage(svc *Service) http.HandlerFunc {
 }
 
 // adminNav is the link bar shared by every admin page.
-const adminNav = `<nav class="adminnav"><a href="/admin">Ringkasan</a><a href="/admin/users">Pengguna</a><a href="/admin/ai">Pemakaian AI</a><a href="/admin/whatsapp">WhatsApp</a></nav>`
+const adminNav = `<nav class="adminnav"><a href="/admin">Ringkasan</a><a href="/admin/users">Pengguna</a><a href="/admin/ai">Pemakaian AI</a><a href="/admin/broadcasts">Broadcast</a><a href="/admin/whatsapp">WhatsApp</a></nav>`
 
 const adminNavStyle = `.adminnav { display:flex; gap:16px; margin:0 0 20px; padding-bottom:12px; border-bottom:1px solid #2a332c; }
   .adminnav a { color:#59c1a3; text-decoration:none; font-weight:500; } .adminnav a:hover { text-decoration:underline; }`
@@ -142,6 +142,18 @@ var pages = template.Must(template.New("pages").Funcs(template.FuncMap{
   .pager { display:flex; gap:16px; margin-top:12px; }
   .chart { width:100%; height:auto; } .chart-label { fill:var(--muted); font-size:8px; text-anchor:middle; }
   dl { display:grid; grid-template-columns:max-content 1fr; gap:6px 16px; margin:0; } dt { color:var(--muted); }
+  .flash { padding:10px 14px; border-radius:8px; background:#1f3a30; margin-bottom:16px; } .flash.err { background:#4a2a24; } .flash ul { margin:0; padding-left:18px; }
+  .btn, button { background:var(--accent); color:#0b1410; border:0; border-radius:8px; padding:8px 14px; font-weight:600; text-decoration:none; cursor:pointer; display:inline-block; }
+  button.danger { background:var(--danger); } form.inline { display:inline; }
+  .stack { display:grid; gap:14px; max-width:720px; } .stack label { display:grid; gap:4px; } label.inline { display:inline-flex; gap:6px; margin-right:16px; align-items:center; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; } fieldset { border:1px solid var(--border); border-radius:8px; padding:12px; display:grid; gap:8px; }
+  textarea, input[type=text], input[type=date], input[type=file] { width:100%; background:#0e1311; color:var(--text); border:1px solid var(--border); border-radius:6px; }
+  .split { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:20px; }
+  .phone { background:#0b0f0d; border-radius:24px; padding:28px 18px; display:flex; justify-content:center; }
+  .card { background:#fff; color:#0f172a; border-radius:16px; overflow:hidden; width:300px; box-shadow:0 10px 30px rgba(0,0,0,.4); }
+  .card img { display:block; width:100%; aspect-ratio:16/9; object-fit:cover; } .card-body { padding:16px; display:grid; gap:8px; }
+  .card-body p { margin:0; white-space:pre-line; color:#334155; } .cta { background:#2563EB; color:#fff; border-radius:10px; padding:8px 12px; text-align:center; font-weight:600; }
+  .close { text-align:center; color:#64748b; }
   ` + adminNavStyle + `
 </style>
 </head>

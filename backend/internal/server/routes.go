@@ -9,6 +9,7 @@ import (
 	"catetin-backend/internal/admin"
 	"catetin-backend/internal/auth"
 	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/notifications"
 	"catetin-backend/internal/passkey"
 	"catetin-backend/internal/receipts"
 	"catetin-backend/internal/reports"
@@ -37,6 +38,12 @@ type Deps struct {
 	AdminPassword string
 	// WhatsAppAdmin is the number-link admin page; nil skips its routes.
 	WhatsAppAdmin *admin.WhatsAppHandler
+	// BroadcastAdmin is the broadcast admin page; nil skips its routes.
+	BroadcastAdmin *admin.BroadcastHandler
+	// Notifications serves broadcasts to users; nil skips its routes.
+	Notifications notifications.Store
+	// WebPushPublicKey is the VAPID public key; empty means Web Push is off.
+	WebPushPublicKey string
 	// WhatsAppWebhook is nil when the WhatsApp channel is not configured; the
 	// POST /webhooks/kirimdev route is then not registered.
 	WhatsAppWebhook http.Handler
@@ -158,12 +165,34 @@ func NewRouter(deps Deps) http.Handler {
 		mux.Handle("GET /admin/users", requireAdmin(admin.UsersPage(deps.AdminService)))
 		mux.Handle("GET /admin/users/{id}", requireAdmin(admin.UserDetailPage(deps.AdminService)))
 		mux.Handle("GET /admin/ai", requireAdmin(admin.AIPage(deps.AdminService)))
+		if h := deps.BroadcastAdmin; h != nil {
+			mux.Handle("GET /admin/broadcasts", requireAdmin(h.List()))
+			mux.Handle("GET /admin/broadcasts/new", requireAdmin(h.New()))
+			mux.Handle("POST /admin/broadcasts", requireAdmin(h.Create()))
+			mux.Handle("GET /admin/broadcasts/{id}", requireAdmin(h.View()))
+			mux.Handle("GET /admin/broadcasts/{id}/image", requireAdmin(h.Image()))
+			mux.Handle("POST /admin/broadcasts/{id}/send", requireAdmin(h.Send()))
+			mux.Handle("POST /admin/broadcasts/{id}/delete", requireAdmin(h.Delete()))
+		}
 		if h := deps.WhatsAppAdmin; h != nil {
 			mux.Handle("GET /admin/whatsapp", requireAdmin(h.Page()))
 			mux.Handle("POST /admin/whatsapp/links", requireAdmin(h.CreateLink()))
 			mux.Handle("POST /admin/whatsapp/links/{id}/renew", requireAdmin(h.Renew()))
 			mux.Handle("POST /admin/whatsapp/links/{id}/deactivate", requireAdmin(h.Deactivate()))
 		}
+	}
+
+	// Broadcasts for the signed-in user, their image (public: push
+	// notifications load it without a token) and Web Push subscriptions.
+	if store := deps.Notifications; store != nil {
+		mux.Handle("GET /notifications", requireAuth(notifications.ListHandler(store)))
+		mux.Handle("GET /notifications/popup", requireAuth(notifications.PopupHandler(store)))
+		mux.Handle("POST /notifications/read-all", requireAuth(notifications.ReadAllHandler(store)))
+		mux.Handle("POST /notifications/{id}/read", requireAuth(notifications.ReadHandler(store)))
+		mux.Handle("GET /broadcast-images/{id}", notifications.ImageHandler(store))
+		mux.Handle("GET /push/web/key", notifications.PushKeyHandler(deps.WebPushPublicKey))
+		mux.Handle("POST /push/web/subscriptions", requireAuth(notifications.SubscribeHandler(store)))
+		mux.Handle("DELETE /push/web/subscriptions", requireAuth(notifications.UnsubscribeHandler(store)))
 	}
 
 	// KirimDev webhook: no JWT, authenticated by its HMAC signature inside the

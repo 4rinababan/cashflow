@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 
@@ -108,5 +109,70 @@ func TestAdminQueries_Integration(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("top users = %+v, want the test user with 3 calls", o.TopUsers)
+	}
+}
+
+// Runs only when ADMIN_PG_DSN is set. Creates, sends and deletes broadcasts.
+func TestBroadcasts_Integration(t *testing.T) {
+	dsn := os.Getenv("ADMIN_PG_DSN")
+	if dsn == "" {
+		t.Skip("ADMIN_PG_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	cleanup := func() {
+		pool.Exec(ctx, `DELETE FROM broadcasts WHERE title LIKE 'IT bc %'`)
+		pool.Exec(ctx, `DELETE FROM users WHERE email = 'it-bc@example.com'`)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	if _, err := pool.Exec(ctx, `INSERT INTO users (email, password_hash, display_name, phone_e164)
+		VALUES ('it-bc@example.com', 'x', 'IT', '+6281200000095')`); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(pool, nil, "")
+
+	_, err = svc.CreateBroadcast(ctx, BroadcastInput{Title: "IT bc missing", Body: "b", Audience: "selected", Phones: []string{"+6281200000095", "+6281299999999"}})
+	var missing *MissingPhonesError
+	if !errors.As(err, &missing) || len(missing.Phones) != 1 || missing.Phones[0] != "+6281299999999" {
+		t.Fatalf("unknown phone err = %v", err)
+	}
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM broadcasts WHERE title = 'IT bc missing'`).Scan(&n)
+	if n != 0 {
+		t.Error("a failed create must store nothing")
+	}
+
+	id, err := svc.CreateBroadcast(ctx, BroadcastInput{Title: "IT bc ok", Body: "b", Audience: "selected",
+		Phones: []string{"+6281200000095"}, CTALabel: "Lihat", CTAURL: "/app", Image: []byte{1, 2}, ImageType: "image/png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := svc.GetBroadcast(ctx, id)
+	if err != nil || v.Status != "draft" || v.Recipients != 1 || !v.HasImage || len(v.Phones) != 1 || v.CTAURL != "/app" {
+		t.Fatalf("view = %+v, %v", v, err)
+	}
+	if err := svc.SendBroadcast(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SendBroadcast(ctx, id); !errors.Is(err, ErrAlreadySent) {
+		t.Errorf("second send = %v, want ErrAlreadySent", err)
+	}
+	if err := svc.SendBroadcast(ctx, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrBroadcastNotFound) {
+		t.Errorf("unknown send = %v", err)
+	}
+	list, err := svc.ListBroadcasts(ctx)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("list = %v, %v", list, err)
+	}
+	if err := svc.DeleteBroadcast(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetBroadcast(ctx, id); !errors.Is(err, ErrBroadcastNotFound) {
+		t.Errorf("after delete = %v", err)
 	}
 }

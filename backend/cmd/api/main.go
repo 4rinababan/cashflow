@@ -18,6 +18,7 @@ import (
 	"catetin-backend/internal/auth"
 	"catetin-backend/internal/config"
 	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/notifications"
 	"catetin-backend/internal/passkey"
 	"catetin-backend/internal/platform/db"
 	"catetin-backend/internal/receipts"
@@ -26,6 +27,7 @@ import (
 	"catetin-backend/internal/server"
 	"catetin-backend/internal/signup"
 	"catetin-backend/internal/users"
+	"catetin-backend/internal/webpush"
 	"catetin-backend/internal/whatsapp"
 	"catetin-backend/internal/workspaces"
 )
@@ -185,8 +187,25 @@ func run() error {
 
 	reportsService := reports.NewService(reports.NewPostgresStore(pool))
 
+	// Broadcasts: always served to users; pushed to browsers only when VAPID
+	// keys are configured.
+	notificationStore := notifications.NewPostgresStore(pool)
+	var pushDispatcher *notifications.Dispatcher
+	var webPushPublicKey string
+	if cfg.WebPushEnabled() {
+		vapid, err := webpush.NewVAPID(cfg.VAPIDPrivateKey, cfg.VAPIDPublicKey, cfg.VAPIDSubject)
+		if err != nil {
+			return fmt.Errorf("web push: %w", err)
+		}
+		pushDispatcher = notifications.NewDispatcher(notificationStore, webpush.NewSender(vapid))
+		webPushPublicKey = vapid.PublicKey()
+	} else {
+		slog.Warn("VAPID_* not set — broadcasts show in the app but are not pushed to browsers")
+	}
+
 	var adminService *admin.Service
 	var whatsappAdmin *admin.WhatsAppHandler
+	var broadcastAdmin *admin.BroadcastHandler
 	if cfg.AdminUser != "" && cfg.AdminPassword != "" {
 		gaweanPool, err := admin.ConnectGawean(ctx, cfg.GaweanDatabaseURL)
 		if err != nil {
@@ -197,6 +216,11 @@ func run() error {
 		whatsappAdmin = admin.NewWhatsAppHandler(admin.WhatsAppDeps{
 			Links: linkService, Users: userStore, Workspaces: workspaceService, Accounts: ledgerService, Usage: adminService,
 		})
+		var dispatcher admin.BroadcastDispatcher
+		if pushDispatcher != nil {
+			dispatcher = pushDispatcher
+		}
+		broadcastAdmin = admin.NewBroadcastHandler(adminService, dispatcher)
 	} else {
 		slog.Warn("ADMIN_USER/ADMIN_PASSWORD not set — the /admin dashboard is disabled")
 	}
@@ -264,6 +288,9 @@ func run() error {
 		AdminUser:         cfg.AdminUser,
 		AdminPassword:     cfg.AdminPassword,
 		WhatsAppAdmin:     whatsappAdmin,
+		BroadcastAdmin:    broadcastAdmin,
+		Notifications:     notificationStore,
+		WebPushPublicKey:  webPushPublicKey,
 		WhatsAppWebhook:   whatsappWebhook,
 		TrustedProxies:    cfg.TrustedProxyCIDRs,
 		AndroidCertSHA256: cfg.AndroidCertSHA256,
@@ -298,6 +325,9 @@ func run() error {
 	waitCtx, cancelWait := context.WithTimeout(context.Background(), backgroundStopBudget)
 	defer cancelWait()
 	waitBackground(waitCtx, &background)
+	if pushDispatcher != nil {
+		pushDispatcher.Wait() // bounded: each dispatch has its own 5-minute timeout
+	}
 	if serveErr != nil {
 		return serveErr
 	}

@@ -138,6 +138,14 @@ type Config struct {
 	// per-client rate limiting. Empty means RemoteAddr only. From
 	// TRUSTED_PROXY_CIDRS, comma-separated; an invalid entry fails startup.
 	TrustedProxyCIDRs []netip.Prefix
+
+	// VAPID* configure browser Web Push for admin broadcasts (RFC 8292).
+	// All three empty turns push off (broadcasts still show in the app);
+	// a partial set fails startup. Generate a pair with
+	// "go run ./cmd/vapidkeys". The private key is a secret.
+	VAPIDPublicKey  string
+	VAPIDPrivateKey string
+	VAPIDSubject    string
 }
 
 // Load reads and validates configuration from environment variables.
@@ -229,6 +237,13 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	cfg.VAPIDPublicKey = strings.TrimSpace(os.Getenv("VAPID_PUBLIC_KEY"))
+	cfg.VAPIDPrivateKey = strings.TrimSpace(os.Getenv("VAPID_PRIVATE_KEY"))
+	cfg.VAPIDSubject = strings.TrimSpace(os.Getenv("VAPID_SUBJECT"))
+	if set := btoi(cfg.VAPIDPublicKey != "") + btoi(cfg.VAPIDPrivateKey != "") + btoi(cfg.VAPIDSubject != ""); set != 0 && set != 3 {
+		return Config{}, fmt.Errorf("VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT must be set together")
+	}
+
 	smtpPortRaw := getEnv("SMTP_PORT", "465")
 	smtpPort, err := strconv.Atoi(smtpPortRaw)
 	if err != nil {
@@ -285,6 +300,16 @@ func (c Config) WhatsAppEnabled() bool {
 }
 
 // R2Enabled reports whether receipt storage on Cloudflare R2 is fully configured.
+// WebPushEnabled reports whether browser Web Push is configured.
+func (c Config) WebPushEnabled() bool { return c.VAPIDPrivateKey != "" }
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 func (c Config) R2Enabled() bool {
 	return c.R2AccountID != "" && c.R2AccessKeyID != "" && c.R2SecretAccessKey != "" && c.R2Bucket != ""
 }
