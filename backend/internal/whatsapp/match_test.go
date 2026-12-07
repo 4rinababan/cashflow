@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"cashflow-backend/internal/ledger"
+	"catetin-backend/internal/ledger"
 )
 
 func cat(name string, kind ledger.Direction, archived bool) ledger.Category {

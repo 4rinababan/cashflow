@@ -1,6 +1,6 @@
 // Package admin serves an operator-only dashboard (never linked from the
 // public API surface, never used by the mobile app): signup counts and
-// growth for Cashflow, a best-effort total user count for the sibling
+// growth for Catetin, a best-effort total user count for the sibling
 // gawean-management app if a read-only connection to it has been
 // configured, and a recent-errors panel fed by scripts/log-watch.py. Gated
 // entirely behind HTTP Basic Auth (see basicauth.go) — this is an internal
@@ -16,7 +16,7 @@ import (
 
 // Service holds everything the dashboard needs to render itself.
 type Service struct {
-	cashflow *pgxpool.Pool
+	catetin *pgxpool.Pool
 	// gawean is nil when GAWEAN_DATABASE_URL isn't configured — every
 	// method here degrades gracefully (returns a "not connected" result)
 	// rather than erroring, since this whole integration is optional.
@@ -25,13 +25,13 @@ type Service struct {
 	errorLogPath string
 }
 
-// NewService wires the dashboard to Cashflow's own pool (required) and, if
+// NewService wires the dashboard to Catetin's own pool (required) and, if
 // gaweanDatabaseURL is non-empty, a second read-only pool for the sibling
 // app's total user count. A failed Gawean connection is logged by the
 // caller (see cmd/api/main.go) and treated the same as "not configured" —
-// it must never prevent Cashflow's own server from starting.
-func NewService(cashflowPool *pgxpool.Pool, gaweanPool *pgxpool.Pool, errorLogPath string) *Service {
-	return &Service{cashflow: cashflowPool, gawean: gaweanPool, errorLogPath: errorLogPath}
+// it must never prevent Catetin's own server from starting.
+func NewService(catetinPool *pgxpool.Pool, gaweanPool *pgxpool.Pool, errorLogPath string) *Service {
+	return &Service{catetin: catetinPool, gawean: gaweanPool, errorLogPath: errorLogPath}
 }
 
 // ConnectGawean opens (and pings) a read-only pool to the sibling app's

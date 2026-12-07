@@ -1,4 +1,4 @@
-module cashflow-backend
+module catetin-backend
 
 go 1.22
 

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"cashflow-backend/internal/mail"
+	"catetin-backend/internal/mail"
 )
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {

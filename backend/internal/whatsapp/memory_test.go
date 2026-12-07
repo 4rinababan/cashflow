@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"cashflow-backend/internal/ai"
-	"cashflow-backend/internal/ledger"
+	"catetin-backend/internal/ai"
+	"catetin-backend/internal/ledger"
 )
 
 // memorySessionStore is the in-memory SessionStore used by the engine tests.

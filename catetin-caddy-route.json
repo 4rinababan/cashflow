@@ -1,0 +1,11 @@
+{
+  "@id": "catetin-api",
+  "match": [{"host": ["api.catetin.online", "api.laburaku.com"]}],
+  "handle": [
+    {
+      "handler": "reverse_proxy",
+      "upstreams": [{"dial": "catetin-api-1:8080"}]
+    }
+  ],
+  "terminal": true
+}

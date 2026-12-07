@@ -1,5 +1,5 @@
 // Package server wires HTTP routing, middleware, and lifecycle for the
-// Cashflow API.
+// Catetin API.
 package server
 
 import (

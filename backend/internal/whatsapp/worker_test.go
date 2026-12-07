@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"cashflow-backend/internal/ai"
-	"cashflow-backend/internal/workspaces"
+	"catetin-backend/internal/ai"
+	"catetin-backend/internal/workspaces"
 )
 
 // --- fakes -----------------------------------------------------------------
@@ -390,7 +390,7 @@ func TestProcessOne_UnregisteredRepliesOncePer24h(t *testing.T) {
 		t.Fatalf("sends after 1h = %d, want 1", n)
 	}
 	got := h.lastSent(t)
-	if got.body != "Nomor ini belum terdaftar di Cashflow. Hubungi admin." || got.replyTo != m1.WAMID || got.to != m1.FromPhone {
+	if got.body != "Nomor ini belum terdaftar di Catetin. Hubungi admin." || got.replyTo != m1.WAMID || got.to != m1.FromPhone {
 		t.Fatalf("sent = %+v", got)
 	}
 
@@ -415,11 +415,11 @@ func TestProcessOne_PendingOnlyAcceptsDaftar(t *testing.T) {
 	h.addLink(StatusPending)
 
 	h.process(t, h.msg(KindText, "beli kopi 25rb"))
-	h.wantLastReply(t, "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Cashflow.")
+	h.wantLastReply(t, "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Catetin.")
 	h.process(t, h.msg(KindImage, ""))
-	h.wantLastReply(t, "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Cashflow.")
+	h.wantLastReply(t, "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Catetin.")
 	h.process(t, h.msg(KindText, "daftar 1234567"))
-	h.wantLastReply(t, "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Cashflow.")
+	h.wantLastReply(t, "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Catetin.")
 
 	if l := h.links.links[whLinkID]; l.Status != StatusPending {
 		t.Fatalf("link = %+v", l)
@@ -434,7 +434,7 @@ func TestProcessOne_DaftarActivates(t *testing.T) {
 	m := h.msg(KindText, "  daftar   "+whCode+" ")
 	h.process(t, m)
 	got := h.lastSent(t)
-	if got.body != "Halo Budi Santoso, nomor ini sudah terhubung ke Cashflow. Coba kirim: *beli kopi 25rb*" || got.replyTo != m.WAMID {
+	if got.body != "Halo Budi Santoso, nomor ini sudah terhubung ke Catetin. Coba kirim: *beli kopi 25rb*" || got.replyTo != m.WAMID {
 		t.Fatalf("sent = %+v", got)
 	}
 	if l := h.links.links[whLinkID]; l.Status != StatusActive {
@@ -450,7 +450,7 @@ func TestProcessOne_PlainDaftarActivates(t *testing.T) {
 	h := newWorkerHarness(t, nil)
 	h.addLink(StatusPending)
 	h.process(t, h.msg(KindText, "DAFTAR"))
-	h.wantLastReply(t, "Halo Budi Santoso, nomor ini sudah terhubung ke Cashflow. Coba kirim: *beli kopi 25rb*")
+	h.wantLastReply(t, "Halo Budi Santoso, nomor ini sudah terhubung ke Catetin. Coba kirim: *beli kopi 25rb*")
 	if l := h.links.links[whLinkID]; l.Status != StatusActive {
 		t.Fatalf("status = %s", l.Status)
 	}
@@ -462,7 +462,7 @@ func TestProcessOne_DaftarFromRemovedMemberDeactivates(t *testing.T) {
 	h.addLink(StatusPending)
 	h.members.notMember = true
 	h.process(t, h.msg(KindText, "daftar"))
-	h.wantLastReply(t, "Nomor ini belum terdaftar di Cashflow. Hubungi admin.")
+	h.wantLastReply(t, "Nomor ini belum terdaftar di Catetin. Hubungi admin.")
 	if l := h.links.links[whLinkID]; l.Status != StatusDeactivated {
 		t.Fatalf("status = %s", l.Status)
 	}
@@ -795,7 +795,7 @@ func TestProcessOne_ShortcutBypassesLimit(t *testing.T) {
 	h.process(t, h.msg(KindText, "Ya"))
 	h.wantLastReply(t, "Tidak ada transaksi yang menunggu konfirmasi, Budi Santoso.")
 	h.process(t, h.msg(KindText, "daftar "+whCode))
-	h.wantLastReply(t, "Halo Budi Santoso, nomor ini sudah terhubung ke Cashflow. Coba kirim: *beli kopi 25rb*")
+	h.wantLastReply(t, "Halo Budi Santoso, nomor ini sudah terhubung ke Catetin. Coba kirim: *beli kopi 25rb*")
 	h.wantNoAI(t)
 	if len(h.usage.rows) != 50 {
 		t.Fatalf("shortcut/DAFTAR recorded usage: %d rows", len(h.usage.rows))
@@ -832,7 +832,7 @@ func TestProcessOne_RemovedMemberIsTreatedAsUnregistered(t *testing.T) {
 	h.process(t, m)
 	h.wantNoAI(t)
 	got := h.lastSent(t)
-	if got.body != "Nomor ini belum terdaftar di Cashflow. Hubungi admin." || got.replyTo != m.WAMID {
+	if got.body != "Nomor ini belum terdaftar di Catetin. Hubungi admin." || got.replyTo != m.WAMID {
 		t.Fatalf("sent = %+v", got)
 	}
 	if l := h.links.links[whLinkID]; l.Status != StatusDeactivated {
@@ -862,7 +862,7 @@ func TestProcessOne_RemovedMemberShortcutNotHandled(t *testing.T) {
 	h.members.notMember = true
 
 	h.process(t, h.msg(KindText, "daftar "+whCode))
-	h.wantLastReply(t, "Nomor ini belum terdaftar di Cashflow. Hubungi admin.")
+	h.wantLastReply(t, "Nomor ini belum terdaftar di Catetin. Hubungi admin.")
 	if l := h.links.links[whLinkID]; l.Status != StatusDeactivated {
 		t.Fatalf("link status = %s, want deactivated", l.Status)
 	}

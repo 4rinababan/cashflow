@@ -15,7 +15,7 @@ import (
 var (
 	requestsTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "cashflow_http_requests_total",
+			Name: "catetin_http_requests_total",
 			Help: "Total HTTP requests, by method, route, and status code.",
 		},
 		[]string{"method", "route", "status"},
@@ -23,7 +23,7 @@ var (
 
 	requestDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "cashflow_http_request_duration_seconds",
+			Name:    "catetin_http_request_duration_seconds",
 			Help:    "HTTP request duration in seconds, by method and route.",
 			Buckets: prometheus.DefBuckets,
 		},

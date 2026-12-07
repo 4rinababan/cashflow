@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"cashflow-backend/internal/workspaces"
+	"catetin-backend/internal/workspaces"
 )
 
 const dateLayout = "2006-01-02"

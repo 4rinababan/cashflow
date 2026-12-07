@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"cashflow-backend/internal/ledger"
+	"catetin-backend/internal/ledger"
 )
 
 // Turn is one stored conversation turn. Role is "user" or "assistant"; Text

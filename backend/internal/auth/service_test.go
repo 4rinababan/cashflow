@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"cashflow-backend/internal/users"
+	"catetin-backend/internal/users"
 )
 
 // ----- in-memory fakes, local to this package's tests -----

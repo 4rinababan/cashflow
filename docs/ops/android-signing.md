@@ -20,8 +20,8 @@ the build **only** via local, git-ignored files.
 
 1. Generate the keystore (only once, ever, for this app):
    ```bash
-   keytool -genkey -v -keystore cashflow-release.keystore \
-     -alias cashflow -keyalg RSA -keysize 2048 -validity 10000
+   keytool -genkey -v -keystore catetin-release.keystore \
+     -alias catetin -keyalg RSA -keysize 2048 -validity 10000
    ```
    Store the resulting `.keystore` file and the passwords it asks for
    somewhere safe and backed up — **not** in this repo.
@@ -32,8 +32,8 @@ the build **only** via local, git-ignored files.
    ```properties
    storePassword=<the keystore password>
    keyPassword=<the key password>
-   keyAlias=cashflow
-   storeFile=<absolute path to cashflow-release.keystore>
+   keyAlias=catetin
+   storeFile=<absolute path to catetin-release.keystore>
    ```
 
 3. Wire `android/app/build.gradle` to read `key.properties` and use it for

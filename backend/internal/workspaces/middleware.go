@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"cashflow-backend/internal/auth"
+	"catetin-backend/internal/auth"
 )
 
 type contextKey string

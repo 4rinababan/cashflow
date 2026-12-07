@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"cashflow-backend/internal/ai"
+	"catetin-backend/internal/ai"
 )
 
 type fakeChat struct {

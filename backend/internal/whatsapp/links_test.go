@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"cashflow-backend/internal/ledger"
-	"cashflow-backend/internal/users"
-	"cashflow-backend/internal/workspaces"
+	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/users"
+	"catetin-backend/internal/workspaces"
 )
 
 type fakeLinkStore struct {

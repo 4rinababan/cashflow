@@ -47,7 +47,7 @@ only ever done once for this app's lifetime. `keytool` is available at
 
 ```bash
 cd ~
-keytool -genkey -v -keystore cashflow-release.keystore -alias cashflow -keyalg RSA -keysize 2048 -validity 10000
+keytool -genkey -v -keystore catetin-release.keystore -alias catetin -keyalg RSA -keysize 2048 -validity 10000
 ```
 
 Back up the resulting `.keystore` file and the two passwords it asks for
@@ -64,8 +64,8 @@ never committed):
 ```properties
 storePassword=<the keystore password>
 keyPassword=<the key password>
-keyAlias=cashflow
-storeFile=/home/<you>/cashflow-release.keystore
+keyAlias=catetin
+storeFile=/home/<you>/catetin-release.keystore
 ```
 
 Then, from `mobile/`:
@@ -101,9 +101,9 @@ new release** expects.
    straight to Production) — see `docs/ops/android-signing.md`'s staged
    rollout plan for the full sequence (internal → closed → staged
    production).
-6. `applicationId` is currently `com.laburaku.cashflow` (derived from this
-   project's own domain) — **confirm this is the package name you actually
-   want before this first upload**. It cannot be changed for this app
+6. The Play Store app is the .NET MAUI client (`RCASH_FLOW`), package
+   `online.catetin.app` (chosen 2026-12-07); the Flutter steps above are
+   historical. It cannot be changed for this app
    listing afterward; a different one means a different, brand-new listing.
 
 ## Updating pubspec.yaml's version for each release
@@ -122,13 +122,13 @@ unchanged, for whenever GitHub billing is fixed. It needs, as repo secrets
 
 | Secret | Value |
 | --- | --- |
-| `ANDROID_KEYSTORE_BASE64` | `base64 -w0 cashflow-release.keystore` (the whole keystore file, base64-encoded) |
+| `ANDROID_KEYSTORE_BASE64` | `base64 -w0 catetin-release.keystore` (the whole keystore file, base64-encoded) |
 | `ANDROID_KEYSTORE_PASSWORD` | the keystore password |
 | `ANDROID_KEY_PASSWORD` | the key password |
-| `ANDROID_KEY_ALIAS` | the alias (e.g. `cashflow`) |
+| `ANDROID_KEY_ALIAS` | the alias (e.g. `catetin`) |
 
 Then: Actions tab → **Release Android** → **Run workflow** → download
-`cashflow-release-aab` from the finished run's Artifacts. The workflow
+`catetin-release-aab` from the finished run's Artifacts. The workflow
 currently targets `self-hosted` (a runner was registered against this repo
 during setup, at `~/actions-runner` — it needs to actually be running,
 `~/actions-runner/run.sh`, to pick up a dispatched job) rather than

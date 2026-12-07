@@ -6,12 +6,12 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"cashflow-backend/internal/admin"
-	"cashflow-backend/internal/auth"
-	"cashflow-backend/internal/ledger"
-	"cashflow-backend/internal/receipts"
-	"cashflow-backend/internal/reports"
-	"cashflow-backend/internal/workspaces"
+	"catetin-backend/internal/admin"
+	"catetin-backend/internal/auth"
+	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/receipts"
+	"catetin-backend/internal/reports"
+	"catetin-backend/internal/workspaces"
 )
 
 // Deps are the dependencies NewRouter needs to wire up every route.

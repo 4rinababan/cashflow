@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"cashflow-backend/internal/users"
+	"catetin-backend/internal/users"
 )
 
 type registerRequest struct {

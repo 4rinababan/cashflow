@@ -23,7 +23,7 @@ func TestRecentErrors_ReturnsMostRecentFirstAndRespectsLimit(t *testing.T) {
 	now := time.Date(2026, 9, 14, 12, 0, 0, 0, time.UTC)
 	lines := ""
 	for i := 0; i < 5; i++ {
-		lines += `{"app":"cashflow","container":"cashflow-api-1","timestamp":"` +
+		lines += `{"app":"catetin","container":"catetin-api-1","timestamp":"` +
 			now.Add(time.Duration(i)*time.Minute).Format(time.RFC3339) +
 			`","message":"error ` + string(rune('A'+i)) + `"}` + "\n"
 	}

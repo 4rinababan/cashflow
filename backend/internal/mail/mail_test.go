@@ -108,7 +108,7 @@ func TestSMTPMailer_Send_CompletesTheFullProtocolConversation(t *testing.T) {
 		Host:        host,
 		Port:        port,
 		FromAddress: "noreply@example.com",
-		FromName:    "Cashflow",
+		FromName:    "Catetin",
 		ImplicitTLS: false,
 	})
 

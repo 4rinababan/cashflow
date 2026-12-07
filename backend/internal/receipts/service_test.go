@@ -2,7 +2,7 @@ package receipts
 
 import (
 	"bytes"
-	"cashflow-backend/internal/auth"
+	"catetin-backend/internal/auth"
 	"context"
 	"errors"
 	"log/slog"

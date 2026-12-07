@@ -9,7 +9,7 @@ codebase) — translate if the actual launch market differs.
 
 ## App name
 
-**Cashflow** — or a market-checked alternative if this exact name is taken
+**Catetin** — or a market-checked alternative if this exact name is taken
 in Play Console (not checked here).
 
 ## Short description (max 80 characters)
@@ -22,7 +22,7 @@ Catat pemasukan & pengeluaran — scan struk otomatis pakai AI. Gratis.
 ## Full description
 
 ```
-Cashflow membantu kamu mencatat dan memahami arus kas — pemasukan dan
+Catetin membantu kamu mencatat dan memahami arus kas — pemasukan dan
 pengeluaran — sendirian atau bersama keluarga/usahamu, dengan cara yang
 cepat dan rapi.
 
@@ -47,7 +47,7 @@ transaksi atau akunmu; foto yang tidak kamu simpan dihapus otomatis dalam 24
 jam. Baca kebijakan privasi
 lengkap kami di dalam aplikasi.
 
-Cashflow dibuat untuk siapa saja yang ingin lebih paham ke mana uangnya
+Catetin dibuat untuk siapa saja yang ingin lebih paham ke mana uangnya
 pergi — sendirian atau bersama, tanpa ribet, tanpa biaya.
 ```
 

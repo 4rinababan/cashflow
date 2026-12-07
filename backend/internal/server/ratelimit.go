@@ -102,6 +102,14 @@ func (c clientIPResolver) clientIP(r *http.Request) string {
 			return addr.Unmap().String()
 		}
 	}
+	// Every hop is a trusted proxy. With Cloudflare in front, the hop nearest
+	// the client is a Cloudflare edge, which does not append the client to
+	// X-Forwarded-For in a way the next proxy keeps, but sets
+	// CF-Connecting-IP. It is believed only here, where the whole chain is
+	// trusted; a request sent straight to the origin fails the walk above.
+	if addr, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); err == nil {
+		return addr.Unmap().String()
+	}
 	return peer
 }
 

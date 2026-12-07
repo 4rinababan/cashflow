@@ -1,4 +1,4 @@
-# Cashflow — backend (Go)
+# Catetin — backend (Go)
 
 ## Layout
 
@@ -173,8 +173,8 @@ of its own.
 ## Ops & hardening (Phase 7)
 
 ```
-GET /metrics   -> Prometheus text format: cashflow_http_requests_total{method,route,status},
-                  cashflow_http_request_duration_seconds{method,route}. Not behind auth
+GET /metrics   -> Prometheus text format: catetin_http_requests_total{method,route,status},
+                  catetin_http_request_duration_seconds{method,route}. Not behind auth
                   (standard for infra-scraped endpoints) — exposes only request counts/
                   timings, never user data. "route" collapses UUID path segments to "{id}"
                   so cardinality stays bounded no matter how many rows exist.

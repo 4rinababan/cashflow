@@ -13,10 +13,10 @@ import (
 	"regexp"
 	"strings"
 
-	"cashflow-backend/internal/ledger"
-	"cashflow-backend/internal/users"
-	"cashflow-backend/internal/whatsapp"
-	"cashflow-backend/internal/workspaces"
+	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/users"
+	"catetin-backend/internal/whatsapp"
+	"catetin-backend/internal/workspaces"
 )
 
 const (
@@ -277,7 +277,7 @@ var whatsappTemplate = template.Must(template.New("whatsapp").Parse(`<!doctype h
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>Cashflow — WhatsApp</title>
+<title>Catetin — WhatsApp</title>
 <style>
   body { background:#101512; color:#e7ece7; margin:0; padding:24px; font:14px ui-sans-serif,system-ui,sans-serif; }
   section { background:#171e1a; border:1px solid #2a332c; border-radius:10px; padding:20px; margin-bottom:20px; }

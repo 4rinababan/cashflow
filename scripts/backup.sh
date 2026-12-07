@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backs up a Cashflow Postgres database with pg_dump (custom format), and
+# Backs up a Catetin Postgres database with pg_dump (custom format), and
 # prunes backups in the target directory older than RETENTION_DAYS.
 #
 # Usage: scripts/backup.sh <DATABASE_URL> <BACKUP_DIR>
@@ -20,11 +20,11 @@ BACKUP_DIR="$2"
 mkdir -p "$BACKUP_DIR"
 
 TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-OUT_FILE="$BACKUP_DIR/cashflow-$TIMESTAMP.dump"
+OUT_FILE="$BACKUP_DIR/catetin-$TIMESTAMP.dump"
 
 echo "Backing up to $OUT_FILE ..."
 pg_dump --format=custom --file="$OUT_FILE" "$DATABASE_URL"
 echo "Backup complete: $(du -h "$OUT_FILE" | cut -f1)"
 
 echo "Pruning backups older than $RETENTION_DAYS days in $BACKUP_DIR ..."
-find "$BACKUP_DIR" -name 'cashflow-*.dump' -mtime "+$RETENTION_DAYS" -print -delete
+find "$BACKUP_DIR" -name 'catetin-*.dump' -mtime "+$RETENTION_DAYS" -print -delete

@@ -1,4 +1,4 @@
-# Cashflow
+# Catetin
 
 A personal income/expense tracker with AI-assisted receipt scanning, built to be
 released free on the Google Play Store for many independent users.
@@ -33,7 +33,7 @@ the AI never posts a transaction on its own.
 ## Repository layout
 
 ```
-cashflow/
+catetin/
 ├── backend/     Go API (cmd/, internal/, migrations/)
 ├── mobile/      Flutter app (lib/, test/)
 ├── docs/        roadmap, ADRs, business rules, ops runbooks, store listing
@@ -74,7 +74,7 @@ scan a receipt. Then:
 
 ```bash
 cd mobile
-flutter create --platforms android,ios --project-name cashflow .   # first time only
+flutter create --platforms android,ios --project-name catetin .   # first time only
 flutter pub get
 flutter analyze
 flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8080

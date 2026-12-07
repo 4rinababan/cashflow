@@ -7,7 +7,7 @@ against the local `docker compose` Postgres, described below.
 
 ## What to back up
 
-Everything lives in one Postgres database (`cashflow`, per `docker-compose.yml`
+Everything lives in one Postgres database (`catetin`, per `docker-compose.yml`
 / `env.example`). There is no other durable state server-side: receipt
 photos are never stored (see `docs/adr/0002-ai-receipt-scanning.md`), and
 `.env`/secrets are not data to back up, they're provisioned separately per

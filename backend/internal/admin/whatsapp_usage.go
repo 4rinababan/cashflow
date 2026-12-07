@@ -29,7 +29,7 @@ type WhatsAppUsage struct {
 // rows. An empty table yields a zero value, which the page renders as an
 // empty state.
 func (s *Service) WhatsAppUsage(ctx context.Context) (WhatsAppUsage, error) {
-	rows, err := s.cashflow.Query(ctx, `
+	rows, err := s.catetin.Query(ctx, `
 		SELECT to_char(created_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD') AS day,
 		       provider, status, count(*)
 		FROM ai_usage

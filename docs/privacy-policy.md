@@ -1,4 +1,4 @@
-# Kebijakan Privasi Cashflow
+# Kebijakan Privasi Catetin
 
 **Berlaku sejak:** [ISI TANGGAL SAAT DIPUBLIKASIKAN]
 **Terakhir diperbarui:** 5 Desember 2026
@@ -14,7 +14,7 @@
 
 ## 1. Siapa kami
 
-Cashflow adalah aplikasi pencatat pemasukan dan pengeluaran, dikembangkan
+Catetin adalah aplikasi pencatat pemasukan dan pengeluaran, dikembangkan
 oleh [ISI NAMA PENGEMBANG / ENTITAS]. Aplikasi ini gratis dan tanpa iklan.
 Setiap pengguna memiliki **workspace** pribadinya sendiri secara otomatis
 saat mendaftar (cukup untuk penggunaan sendirian, tidak perlu pengaturan

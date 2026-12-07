@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"cashflow-backend/internal/ai"
+	"catetin-backend/internal/ai"
 )
 
 // ai_usage values written by the worker.

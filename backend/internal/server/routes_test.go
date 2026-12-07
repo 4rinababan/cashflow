@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"cashflow-backend/internal/auth"
-	"cashflow-backend/internal/ledger"
-	"cashflow-backend/internal/mail"
-	"cashflow-backend/internal/receipts"
-	"cashflow-backend/internal/reports"
-	"cashflow-backend/internal/users"
-	"cashflow-backend/internal/workspaces"
+	"catetin-backend/internal/auth"
+	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/mail"
+	"catetin-backend/internal/receipts"
+	"catetin-backend/internal/reports"
+	"catetin-backend/internal/users"
+	"catetin-backend/internal/workspaces"
 )
 
 // ----- minimal in-memory fakes, just enough to exercise routing/wiring;
@@ -640,7 +640,7 @@ func newTestDepsWithMailer(pinger Pinger, mailer mail.Mailer) (Deps, *memoryWork
 	workspaceService := workspaces.NewService(
 		&memoryWorkspaceStore{wsDB}, &memoryMemberStore{wsDB}, &memoryInviteStore{wsDB}, mailer,
 	)
-	workspaceService.AppBaseURL = "https://app.cashflow.test"
+	workspaceService.AppBaseURL = "https://app.catetin.test"
 
 	authService.SetAfterRegister(func(ctx context.Context, userID, displayName string) {
 		ws, err := workspaceService.CreatePersonalWorkspace(ctx, userID, displayName)

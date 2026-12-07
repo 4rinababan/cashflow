@@ -58,14 +58,14 @@ const (
 )
 
 const (
-	replyUnregistered    = "Nomor ini belum terdaftar di Cashflow. Hubungi admin."
-	replyFinishVerify    = "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Cashflow."
+	replyUnregistered    = "Nomor ini belum terdaftar di Catetin. Hubungi admin."
+	replyFinishVerify    = "Kirim *DAFTAR* untuk menghubungkan nomor ini ke Catetin."
 	replyPendingExpired  = "Pendaftaran nomor ini sudah kedaluwarsa. Minta admin memperpanjangnya."
 	replyUnsupportedKind = "Saat ini saya hanya bisa membaca teks dan foto struk."
 )
 
 func replyLinked(n string) string {
-	return "Halo " + n + ", nomor ini sudah terhubung ke Cashflow. Coba kirim: *beli kopi 25rb*"
+	return "Halo " + n + ", nomor ini sudah terhubung ke Catetin. Coba kirim: *beli kopi 25rb*"
 }
 
 func replyDailyLimit(n string) string {

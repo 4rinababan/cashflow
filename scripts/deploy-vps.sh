@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Deploys Cashflow's backend on the production VPS: pulls the latest master
+# Deploys Catetin's backend on the production VPS: pulls the latest master
 # from GitHub, then rebuilds and restarts just the backend stack. No CI/CD
 # service involved — this is meant to be run directly on the VPS over SSH
 # (docs/ops/production-deployment.md). Idempotent: safe to run again if a
 # previous run failed partway.
 #
-# Usage (from anywhere): ~/cashflow/scripts/deploy-vps.sh
+# Usage (from anywhere): ~/catetin/scripts/deploy-vps.sh
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -23,4 +23,4 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
 echo "==> Re-applying the shared Caddy route (idempotent, no-op if already present)..."
 ./scripts/reapply-caddy-route.sh || echo "  (skipped — see reapply-caddy-route.sh if this matters)"
 
-echo "==> Done. Verify: curl https://api.laburaku.com/healthz"
+echo "==> Done. Verify: curl https://api.catetin.online/healthz"

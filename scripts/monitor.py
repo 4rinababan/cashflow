@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Health-check Cashflow production and email on state transitions.
+"""Health-check Catetin production and email on state transitions.
 
 Checks GET /healthz and /readyz on the public URL. Sends an email (via the
-same SMTP account Cashflow itself uses for workspace invites) only when the
+same SMTP account Catetin itself uses for workspace invites) only when the
 status actually CHANGES (up -> down, or down -> up) — never on every run —
 so a sustained outage produces exactly one "down" email and one "recovered"
 email, not one every cron tick.
 
-Deployed as ~/cashflow/scripts/monitor.py on the production VPS (git-cloned,
+Deployed as ~/catetin/scripts/monitor.py on the production VPS (git-cloned,
 see docs/ops/production-deployment.md), run every 5 minutes via cron. This
 repo file is the source of truth — after changing it, `git pull` on the VPS
 (scripts/deploy-vps.sh does this) and re-run once manually to confirm
@@ -18,7 +18,7 @@ Usage:
   monitor.py --test-email     send a test email immediately, ignoring state
 
 Reads SMTP_HOST/PORT/USER/PASSWORD/FROM_ADDRESS/FROM_NAME from the same
-.env file Cashflow's own backend uses, so credentials live in exactly one
+.env file Catetin's own backend uses, so credentials live in exactly one
 place on this server.
 """
 import smtplib
@@ -29,11 +29,11 @@ import urllib.request
 from email.mime.text import MIMEText
 from pathlib import Path
 
-BASE_URL = "https://api.laburaku.com"
+BASE_URL = "https://api.catetin.online"
 CHECK_PATHS = ["/healthz", "/readyz"]
 ALERT_TO = "ari.decentindonesia@gmail.com"
-ENV_FILE = Path.home() / "cashflow" / ".env"
-STATE_FILE = Path.home() / "cashflow-monitor" / "state"
+ENV_FILE = Path.home() / "catetin" / ".env"
+STATE_FILE = Path.home() / "catetin-monitor" / "state"
 
 # This VPS's resolver has shown transient DNS hiccups during development
 # (a lookup fails once, then succeeds on immediate retry) — retry both the
@@ -111,7 +111,7 @@ def main() -> None:
     env = load_env(ENV_FILE)
 
     if "--test-email" in sys.argv:
-        send_email(env, "[Cashflow monitor] test email",
+        send_email(env, "[Catetin monitor] test email",
                    "This is a test alert from monitor.py — SMTP delivery works.")
         print("test email sent")
         return
@@ -126,12 +126,12 @@ def main() -> None:
         return
 
     if up_now and previous == "down":
-        send_email(env, "[Cashflow monitor] RECOVERED",
+        send_email(env, "[Catetin monitor] RECOVERED",
                    f"{BASE_URL} is responding again (both /healthz and /readyz OK).")
         write_state("up")
         print("recovered, email sent")
     elif not up_now and previous == "up":
-        send_email(env, "[Cashflow monitor] DOWN",
+        send_email(env, "[Catetin monitor] DOWN",
                    f"{BASE_URL} failed a health check (/healthz or /readyz did not return 200).")
         write_state("down")
         print("down, email sent")

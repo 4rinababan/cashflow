@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"cashflow-backend/internal/auth"
+	"catetin-backend/internal/auth"
 )
 
 type workspaceResponse struct {

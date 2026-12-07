@@ -1,4 +1,4 @@
-// Command api runs the Cashflow HTTP API.
+// Command api runs the Catetin HTTP API.
 package main
 
 import (
@@ -13,20 +13,20 @@ import (
 	"syscall"
 	"time"
 
-	"cashflow-backend/internal/admin"
-	"cashflow-backend/internal/ai"
-	"cashflow-backend/internal/auth"
-	"cashflow-backend/internal/config"
-	"cashflow-backend/internal/ledger"
-	"cashflow-backend/internal/mail"
-	"cashflow-backend/internal/platform/db"
-	"cashflow-backend/internal/receipts"
-	"cashflow-backend/internal/receiptstore"
-	"cashflow-backend/internal/reports"
-	"cashflow-backend/internal/server"
-	"cashflow-backend/internal/users"
-	"cashflow-backend/internal/whatsapp"
-	"cashflow-backend/internal/workspaces"
+	"catetin-backend/internal/admin"
+	"catetin-backend/internal/ai"
+	"catetin-backend/internal/auth"
+	"catetin-backend/internal/config"
+	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/mail"
+	"catetin-backend/internal/platform/db"
+	"catetin-backend/internal/receipts"
+	"catetin-backend/internal/receiptstore"
+	"catetin-backend/internal/reports"
+	"catetin-backend/internal/server"
+	"catetin-backend/internal/users"
+	"catetin-backend/internal/whatsapp"
+	"catetin-backend/internal/workspaces"
 )
 
 func main() {

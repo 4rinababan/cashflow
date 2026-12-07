@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Restores a Cashflow Postgres database from a pg_dump custom-format file,
+# Restores a Catetin Postgres database from a pg_dump custom-format file,
 # dropping and recreating existing objects first (--clean --if-exists).
 #
 # Usage: scripts/restore.sh <DATABASE_URL> <DUMP_FILE>

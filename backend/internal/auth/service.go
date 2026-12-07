@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"cashflow-backend/internal/users"
+	"catetin-backend/internal/users"
 )
 
 // AuthResult is returned by every operation that starts or continues a

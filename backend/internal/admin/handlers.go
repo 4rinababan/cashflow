@@ -9,7 +9,7 @@ import (
 )
 
 type dashboardData struct {
-	Cashflow     CashflowStats
+	Catetin      CatetinStats
 	Gawean       GaweanStats
 	Errors       []ErrorLogEntry
 	DailyChart   template.HTML
@@ -24,9 +24,9 @@ func DashboardHandler(svc *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
-		cfStats, err := svc.CashflowStats(ctx)
+		cfStats, err := svc.CatetinStats(ctx)
 		if err != nil {
-			http.Error(w, "failed to load Cashflow stats: "+err.Error(), http.StatusInternalServerError)
+			http.Error(w, "failed to load Catetin stats: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
 		gwStats, err := svc.GaweanStats(ctx)
@@ -41,7 +41,7 @@ func DashboardHandler(svc *Service) http.HandlerFunc {
 		}
 
 		data := dashboardData{
-			Cashflow:     cfStats,
+			Catetin:      cfStats,
 			Gawean:       gwStats,
 			Errors:       errors,
 			DailyChart:   barChartSVG(cfStats.SignupsDaily, "#1f6f5c"),
@@ -61,7 +61,7 @@ func DashboardHandler(svc *Service) http.HandlerFunc {
 func StatsAPIHandler(svc *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		cfStats, err := svc.CashflowStats(ctx)
+		cfStats, err := svc.CatetinStats(ctx)
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusInternalServerError)
@@ -72,8 +72,8 @@ func StatsAPIHandler(svc *Service) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"cashflow": cfStats,
-			"gawean":   gwStats,
+			"catetin": cfStats,
+			"gawean":  gwStats,
 		})
 	}
 }
@@ -120,7 +120,7 @@ var dashboardTemplate = template.Must(template.New("dashboard").Parse(`<!doctype
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>Cashflow — Admin</title>
+<title>Catetin — Admin</title>
 <style>
   :root {
     --bg: #101512; --surface: #171e1a; --border: #2a332c; --text: #e7ece7;
@@ -152,13 +152,13 @@ var dashboardTemplate = template.Must(template.New("dashboard").Parse(`<!doctype
 </style>
 </head>
 <body>
-  <h1>Cashflow — Admin dashboard</h1>
+  <h1>Catetin — Admin dashboard</h1>
   <p class="sub">Internal only. Not linked from any public page.</p>
 
   <div class="grid">
-    <div class="tile"><div class="n">{{.Cashflow.TotalUsers}}</div><div class="l">Cashflow — total users</div></div>
-    <div class="tile"><div class="n">{{.Cashflow.TotalWorkspaces}}</div><div class="l">Cashflow — total workspaces</div></div>
-    <div class="tile"><div class="n">{{.Cashflow.ActiveUsers7Days}}</div><div class="l">Cashflow — active users (7d)</div></div>
+    <div class="tile"><div class="n">{{.Catetin.TotalUsers}}</div><div class="l">Catetin — total users</div></div>
+    <div class="tile"><div class="n">{{.Catetin.TotalWorkspaces}}</div><div class="l">Catetin — total workspaces</div></div>
+    <div class="tile"><div class="n">{{.Catetin.ActiveUsers7Days}}</div><div class="l">Catetin — active users (7d)</div></div>
     {{if .Gawean.Connected}}
     <div class="tile"><div class="n">{{.Gawean.TotalUsers}}</div><div class="l">Gawean — total users</div></div>
     {{else}}

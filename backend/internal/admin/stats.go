@@ -13,10 +13,10 @@ type SeriesPoint struct {
 	Count int
 }
 
-// CashflowStats is everything the dashboard shows about Cashflow itself —
+// CatetinStats is everything the dashboard shows about Catetin itself —
 // always available, no optional/degraded state, since this project owns
 // its own database outright.
-type CashflowStats struct {
+type CatetinStats struct {
 	TotalUsers       int
 	TotalWorkspaces  int
 	ActiveUsers7Days int
@@ -25,16 +25,16 @@ type CashflowStats struct {
 	SignupsMonthly   []SeriesPoint // last 12 months
 }
 
-func (s *Service) CashflowStats(ctx context.Context) (CashflowStats, error) {
-	var stats CashflowStats
+func (s *Service) CatetinStats(ctx context.Context) (CatetinStats, error) {
+	var stats CatetinStats
 
-	if err := s.cashflow.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&stats.TotalUsers); err != nil {
+	if err := s.catetin.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&stats.TotalUsers); err != nil {
 		return stats, err
 	}
-	if err := s.cashflow.QueryRow(ctx, `SELECT count(*) FROM workspaces`).Scan(&stats.TotalWorkspaces); err != nil {
+	if err := s.catetin.QueryRow(ctx, `SELECT count(*) FROM workspaces`).Scan(&stats.TotalWorkspaces); err != nil {
 		return stats, err
 	}
-	if err := s.cashflow.QueryRow(ctx, `
+	if err := s.catetin.QueryRow(ctx, `
 		SELECT count(DISTINCT created_by_user_id) FROM transactions
 		WHERE created_at >= now() - interval '7 days'
 	`).Scan(&stats.ActiveUsers7Days); err != nil {
@@ -76,7 +76,7 @@ func (s *Service) signupSeries(ctx context.Context, unit, lookback, format strin
 		) u ON u.bucket = d.bucket
 		ORDER BY d.bucket
 	`
-	rows, err := s.cashflow.Query(ctx, query)
+	rows, err := s.catetin.Query(ctx, query)
 	if err != nil {
 		return nil, err
 	}

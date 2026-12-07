@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"regexp"
 
-	"cashflow-backend/internal/auth"
+	"catetin-backend/internal/auth"
 )
 
 // maxUploadBytes is the multipart body cap: the image cap plus a little room

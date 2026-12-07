@@ -16,7 +16,7 @@ func RequireBasicAuth(user, password string) func(http.Handler) http.Handler {
 			userOK := ok && subtle.ConstantTimeCompare([]byte(gotUser), []byte(user)) == 1
 			passOK := ok && subtle.ConstantTimeCompare([]byte(gotPassword), []byte(password)) == 1
 			if !userOK || !passOK {
-				w.Header().Set("WWW-Authenticate", `Basic realm="Cashflow admin"`)
+				w.Header().Set("WWW-Authenticate", `Basic realm="Catetin admin"`)
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}

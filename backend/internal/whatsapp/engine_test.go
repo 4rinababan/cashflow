@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"cashflow-backend/internal/ai"
-	"cashflow-backend/internal/ledger"
-	"cashflow-backend/internal/receipts"
-	"cashflow-backend/internal/receiptstore"
+	"catetin-backend/internal/ai"
+	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/receipts"
+	"catetin-backend/internal/receiptstore"
 )
 
 var engineNow = time.Date(2026, 12, 4, 3, 0, 0, 0, time.UTC) // Jumat 10:00 WIB

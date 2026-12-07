@@ -9,8 +9,8 @@ import (
 	"time"
 	"unicode"
 
-	"cashflow-backend/internal/ai"
-	"cashflow-backend/internal/ledger"
+	"catetin-backend/internal/ai"
+	"catetin-backend/internal/ledger"
 )
 
 // Intents the model may return. Anything else is treated as unsupported.
@@ -174,7 +174,7 @@ func intentSystemPrompt(now time.Time, displayName string, cats []ledger.Categor
 	today := Today(now)
 
 	var b strings.Builder
-	b.WriteString("Kamu asisten pencatat keuangan untuk aplikasi cashflow pribadi. Pengguna bernama " + name + ", menulis lewat WhatsApp dalam bahasa Indonesia.\n")
+	b.WriteString("Kamu asisten pencatat keuangan untuk aplikasi pencatat keuangan pribadi Catetin. Pengguna bernama " + name + ", menulis lewat WhatsApp dalam bahasa Indonesia.\n")
 	b.WriteString("Balas HANYA dengan satu objek JSON, tanpa teks lain, tanpa markdown:\n")
 	b.WriteString(`{"intent":"create|answer|confirm|reject|cancel_last|smalltalk|unsupported","items":[{"direction":"expense|income|null","amount_idr":int|null,"occurred_on":"YYYY-MM-DD|null","category":string|null,"account":string|null,"note":string}],"missing":["amount"|"direction"|"date"],"confidence":0..1,"reply":"teks Indonesia untuk pengguna"}` + "\n")
 	b.WriteString("Konteks: hari ini " + formatLongDateID(now) + " (Asia/Jakarta) = " + today.Format("2006-01-02") + ".\n")

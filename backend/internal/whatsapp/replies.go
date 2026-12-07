@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"cashflow-backend/internal/ledger"
+	"catetin-backend/internal/ledger"
 )
 
 // Reply copy. Anything that states a recorded fact is built here from the

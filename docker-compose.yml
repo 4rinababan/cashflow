@@ -1,17 +1,19 @@
+name: catetin
+
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-cashflow}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cashflow_local_dev}
-      POSTGRES_DB: ${POSTGRES_DB:-cashflow}
+      POSTGRES_USER: ${POSTGRES_USER:-catetin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-catetin_local_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-catetin}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - cashflow-pgdata:/var/lib/postgresql/data
+      - catetin-pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cashflow}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-catetin}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -29,7 +31,7 @@ services:
     environment:
       PORT: ${PORT:-8080}
       ENV: ${ENV:-development}
-      DATABASE_URL: postgres://${POSTGRES_USER:-cashflow}:${POSTGRES_PASSWORD:-cashflow_local_dev}@postgres:5432/${POSTGRES_DB:-cashflow}?sslmode=disable
+      DATABASE_URL: postgres://${POSTGRES_USER:-catetin}:${POSTGRES_PASSWORD:-catetin_local_dev}@postgres:5432/${POSTGRES_DB:-catetin}?sslmode=disable
       JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-}
       AI_ENDPOINT: ${AI_ENDPOINT:-https://generativelanguage.googleapis.com/v1beta/openai}
       AI_API_KEY: ${AI_API_KEY:-}
@@ -40,9 +42,9 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
-      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Cashflow}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Catetin}
       SMTP_IMPLICIT_TLS: ${SMTP_IMPLICIT_TLS:-}
-      APP_BASE_URL: ${APP_BASE_URL:-https://app.cashflow.example}
+      APP_BASE_URL: ${APP_BASE_URL:-https://app.catetin.example}
       ADMIN_USER: ${ADMIN_USER:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       GAWEAN_DATABASE_URL: ${GAWEAN_DATABASE_URL:-}
@@ -67,4 +69,4 @@ services:
       - "${PORT:-8080}:8080"
 
 volumes:
-  cashflow-pgdata:
+  catetin-pgdata:

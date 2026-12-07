@@ -62,7 +62,7 @@ type Config struct {
 	SMTPImplicitTLS bool
 
 	// AppBaseURL is where a workspace-invite link points (e.g.
-	// "https://app.cashflow.example"); the mobile app / a web landing page
+	// "https://app.catetin.example"); the mobile app / a web landing page
 	// owns the actual "/invites/{token}" route.
 	AppBaseURL string
 
@@ -132,8 +132,8 @@ func Load() (Config, error) {
 		SMTPUsername:      os.Getenv("SMTP_USER"),
 		SMTPPassword:      os.Getenv("SMTP_PASSWORD"),
 		SMTPFromAddress:   os.Getenv("SMTP_FROM_ADDRESS"),
-		SMTPFromName:      getEnv("SMTP_FROM_NAME", "Cashflow"),
-		AppBaseURL:        getEnv("APP_BASE_URL", "https://app.cashflow.example"),
+		SMTPFromName:      getEnv("SMTP_FROM_NAME", "Catetin"),
+		AppBaseURL:        getEnv("APP_BASE_URL", "https://app.catetin.example"),
 		AdminUser:         os.Getenv("ADMIN_USER"),
 		AdminPassword:     os.Getenv("ADMIN_PASSWORD"),
 		GaweanDatabaseURL: os.Getenv("GAWEAN_DATABASE_URL"),

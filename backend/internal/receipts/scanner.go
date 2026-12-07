@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"cashflow-backend/internal/ai"
+	"catetin-backend/internal/ai"
 )
 
 // maxCompletionTokens is generous on purpose: a reasoning-style model spends

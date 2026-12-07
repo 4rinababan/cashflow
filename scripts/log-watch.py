@@ -15,9 +15,9 @@ Usage:
   log-watch.py                normal scan (run from cron)
   log-watch.py --test-email   send a test digest email immediately
 
-State: ~/cashflow-monitor/log-watch-state.json tracks the last-scanned
+State: ~/catetin-monitor/log-watch-state.json tracks the last-scanned
 timestamp per container, so each run only looks at genuinely new lines.
-Output: ~/cashflow-monitor/error-log.jsonl (append-only; read by
+Output: ~/catetin-monitor/error-log.jsonl (append-only; read by
 internal/admin/errorlog.go inside the api container via a read-only bind
 mount — see docker-compose.prod.yml).
 """
@@ -32,13 +32,13 @@ from email.mime.text import MIMEText
 from pathlib import Path
 
 ALERT_TO = "ari.decentindonesia@gmail.com"
-ENV_FILE = Path.home() / "cashflow" / ".env"
-STATE_FILE = Path.home() / "cashflow-monitor" / "log-watch-state.json"
-ERROR_LOG_FILE = Path.home() / "cashflow-monitor" / "error-log.jsonl"
+ENV_FILE = Path.home() / "catetin" / ".env"
+STATE_FILE = Path.home() / "catetin-monitor" / "log-watch-state.json"
+ERROR_LOG_FILE = Path.home() / "catetin-monitor" / "error-log.jsonl"
 
 # (container name, app label shown on the dashboard)
 WATCHED_CONTAINERS = [
-    ("cashflow-api-1", "cashflow"),
+    ("catetin-api-1", "catetin"),
     ("deploy-web-1", "gawean"),
 ]
 
@@ -106,7 +106,7 @@ def now_iso() -> str:
 def send_email(env: dict, subject: str, body: str) -> None:
     msg = MIMEText(body)
     msg["Subject"] = subject
-    msg["From"] = f'{env.get("SMTP_FROM_NAME", "Cashflow")} <{env.get("SMTP_FROM_ADDRESS", "")}>'
+    msg["From"] = f'{env.get("SMTP_FROM_NAME", "Catetin")} <{env.get("SMTP_FROM_ADDRESS", "")}>'
     msg["To"] = ALERT_TO
 
     last_error: Exception | None = None
@@ -128,7 +128,7 @@ def main() -> None:
     env = load_env(ENV_FILE)
 
     if "--test-email" in sys.argv:
-        send_email(env, "[Cashflow log-watch] test email",
+        send_email(env, "[Catetin log-watch] test email",
                    "This is a test digest from log-watch.py — SMTP delivery works.")
         print("test email sent")
         return
@@ -162,7 +162,7 @@ def main() -> None:
         try:
             send_email(
                 env,
-                f"[Cashflow log-watch] {len(all_new)} new error line(s)",
+                f"[Catetin log-watch] {len(all_new)} new error line(s)",
                 f"New error/exception lines found in the last scan:\n\n{lines}{more}",
             )
             print("digest email sent")

@@ -3,7 +3,7 @@ package whatsapp
 import (
 	"strings"
 
-	"cashflow-backend/internal/ledger"
+	"catetin-backend/internal/ledger"
 )
 
 // MatchCategory finds the active category of the given kind whose name equals

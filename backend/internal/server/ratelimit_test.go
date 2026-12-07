@@ -139,3 +139,29 @@ func TestWithRateLimit_BehindAProxyLimitsEachClientSeparately(t *testing.T) {
 		t.Fatalf("client B status = %d, want 200: one client must not lock out the others", code)
 	}
 }
+
+func TestClientIP_UsesCFConnectingIPOnlyWhenTheWholeChainIsTrusted(t *testing.T) {
+	ips := clientIPResolver{trusted: []netip.Prefix{
+		netip.MustParsePrefix("172.18.0.0/16"),   // proxy network
+		netip.MustParsePrefix("173.245.48.0/20"), // a Cloudflare range
+	}}
+	cases := []struct{ name, xff, cf, want string }{
+		{"via cloudflare", "173.245.48.10", "203.0.113.5", "203.0.113.5"},
+		{"direct to origin: spoofed header ignored", "198.51.100.7", "203.0.113.5", "198.51.100.7"},
+		{"via cloudflare without header falls back to peer", "173.245.48.10", "", "172.18.0.2"},
+		{"garbage header falls back to peer", "173.245.48.10", "nope", "172.18.0.2"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "172.18.0.2:4000"
+			req.Header.Set("X-Forwarded-For", c.xff)
+			if c.cf != "" {
+				req.Header.Set("CF-Connecting-IP", c.cf)
+			}
+			if got := ips.clientIP(req); got != c.want {
+				t.Errorf("clientIP() = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"cashflow-backend/internal/mail"
+	"catetin-backend/internal/mail"
 )
 
 // InviteTTL is how long an emailed invite link stays valid.
@@ -25,7 +25,7 @@ type Service struct {
 	mailer     mail.Mailer
 	now        func() time.Time
 	// AppBaseURL is where an invite link points the invitee — e.g.
-	// "https://app.cashflow.example" — set from config; the invite path
+	// "https://app.catetin.example" — set from config; the invite path
 	// itself is app-defined (the mobile app / a web landing page owns it).
 	AppBaseURL string
 }
@@ -220,9 +220,9 @@ func inviteEmail(to, workspaceName, appBaseURL, rawToken string) mail.Message {
 	link := fmt.Sprintf("%s/invites/%s", strings.TrimSuffix(appBaseURL, "/"), rawToken)
 	return mail.Message{
 		To:      to,
-		Subject: fmt.Sprintf("You're invited to join %q on Cashflow", workspaceName),
+		Subject: fmt.Sprintf("You're invited to join %q on Catetin", workspaceName),
 		HTMLBody: fmt.Sprintf(
-			`<p>You've been invited to join <strong>%s</strong> on Cashflow.</p>`+
+			`<p>You've been invited to join <strong>%s</strong> on Catetin.</p>`+
 				`<p><a href="%s">Accept the invite</a> (expires in 7 days).</p>`+
 				`<p>If you weren't expecting this, you can ignore this email.</p>`,
 			workspaceName, link,

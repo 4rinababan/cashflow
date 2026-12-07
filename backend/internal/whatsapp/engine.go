@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"cashflow-backend/internal/ai"
-	"cashflow-backend/internal/ledger"
-	"cashflow-backend/internal/receipts"
-	"cashflow-backend/internal/receiptstore"
+	"catetin-backend/internal/ai"
+	"catetin-backend/internal/ledger"
+	"catetin-backend/internal/receipts"
+	"catetin-backend/internal/receiptstore"
 )
 
 const (

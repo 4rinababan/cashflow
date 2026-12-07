@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"cashflow-backend/internal/ledger"
+	"catetin-backend/internal/ledger"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
