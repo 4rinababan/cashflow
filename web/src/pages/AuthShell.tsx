@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { Logo } from "../components/ui";
+import { PoweredBy } from "../components/Splash";
 
 export default function AuthShell({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
   return (
@@ -13,6 +14,7 @@ export default function AuthShell({ title, subtitle, children }: { title: string
         <p className="mt-1 text-sm text-slate-500">{subtitle}</p>
         <div className="mt-6">{children}</div>
       </div>
+      <PoweredBy className="mt-8" />
     </div>
   );
 }

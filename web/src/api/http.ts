@@ -120,6 +120,8 @@ export async function request<T = void>(method: string, path: string, options: R
   }
   if (!response.ok) throw await errorFrom(response);
   if (!options.schema) return undefined as T;
+  // 204: "nothing" is a valid answer only for a schema that allows undefined.
+  if (response.status === 204) return options.schema.parse(undefined);
   return options.schema.parse(await response.json());
 }
 

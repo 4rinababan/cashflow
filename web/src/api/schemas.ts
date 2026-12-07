@@ -140,3 +140,16 @@ export const challengeSchema = z.object({
   publicKey: z.record(z.string(), z.unknown()),
 });
 export type Challenge = z.infer<typeof challengeSchema>;
+
+/** A broadcast from the Catetin team, as one user sees it. */
+export const notificationSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  body: z.string(),
+  imageUrl: z.string().nullable(),
+  ctaLabel: z.string().nullable(),
+  ctaUrl: z.string().nullable(),
+  sentAt: z.string(),
+  read: z.boolean(),
+});
+export type Notification = z.infer<typeof notificationSchema>;

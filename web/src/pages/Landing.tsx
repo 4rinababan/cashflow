@@ -1,5 +1,6 @@
 import { Link } from "react-router";
 import { Logo } from "../components/ui";
+import { PoweredBy } from "../components/Splash";
 import { useSession } from "../session/session";
 
 const features = [
@@ -149,8 +150,9 @@ export default function Landing() {
         </section>
       </main>
 
-      <footer className="border-t border-slate-200 py-8 text-center text-sm text-slate-500">
-        © {new Date().getFullYear()} Catetin · catetin.online
+      <footer className="flex flex-col items-center gap-3 border-t border-slate-200 py-8 text-center text-sm text-slate-500">
+        <PoweredBy />
+        <span>© {new Date().getFullYear()} Catetin · catetin.online</span>
       </footer>
     </div>
   );

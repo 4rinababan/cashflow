@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createBrowserRouter } from "react-router";
 import { ApiError } from "./api/http";
 import { SessionProvider } from "./session/session";
+import { Splash } from "./components/Splash";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
@@ -36,6 +37,7 @@ const router = createBrowserRouter([
       { path: "akun", lazy: async () => ({ Component: (await import("./pages/app/Accounts")).default }) },
       { path: "kategori", lazy: async () => ({ Component: (await import("./pages/app/Categories")).default }) },
       { path: "workspace", lazy: async () => ({ Component: (await import("./pages/app/Workspaces")).default }) },
+      { path: "notifikasi", lazy: async () => ({ Component: (await import("./pages/app/Notifications")).default }) },
       { path: "profil", lazy: async () => ({ Component: (await import("./pages/app/Profile")).default }) },
     ],
   },
@@ -46,7 +48,9 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <SessionProvider>
-        <RouterProvider router={router} />
+        <Splash>
+          <RouterProvider router={router} />
+        </Splash>
       </SessionProvider>
     </QueryClientProvider>
   </StrictMode>,

@@ -11,6 +11,59 @@
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
+/* Splash: the logo fades in, then a narrow, bright band of light sweeps
+   across it. The splash background is white, so the white band only shows
+   where it crosses the coloured letters. */
+.splash-in {
+  animation: splash-in 450ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.shine {
+  position: relative;
+  overflow: hidden;
+}
+.shine::after {
+  content: "";
+  position: absolute;
+  inset: -20% -10%;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    transparent 42%,
+    rgba(255, 255, 255, 0.55) 46%,
+    rgba(255, 255, 255, 1) 50%,
+    rgba(255, 255, 255, 0.55) 54%,
+    transparent 58%,
+    transparent 100%
+  );
+  transform: translateX(-120%);
+  animation: shine-sweep 900ms cubic-bezier(0.4, 0, 0.2, 1) 300ms forwards;
+  pointer-events: none;
+}
+@keyframes splash-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes shine-sweep {
+  to {
+    transform: translateX(120%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .splash-in,
+  .shine::after {
+    animation: none;
+  }
+  .shine::after {
+    display: none;
+  }
+}
+
 /* Visible keyboard focus everywhere; mouse clicks stay clean. */
 :focus-visible {
   outline: 2px solid var(--color-brand);

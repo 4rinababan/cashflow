@@ -2,6 +2,7 @@ import { NavLink, Navigate, Outlet, useLocation } from "react-router";
 import { ErrorBox, Loading, Logo } from "../../components/ui";
 import { useSession } from "../../session/session";
 import { WorkspaceProvider, useWorkspace } from "../../session/workspace";
+import { BroadcastPopup, NotificationBell } from "./broadcasts";
 
 const nav = [
   { to: "/app", label: "Ringkasan", icon: "🏠", end: true },
@@ -64,6 +65,7 @@ function Shell() {
           ))}
         </nav>
       </aside>
+      <BroadcastPopup />
 
       <div className="min-w-0 flex-1 pb-24 md:pb-0">
         <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 bg-white/90 px-5 py-3 backdrop-blur">
@@ -73,6 +75,7 @@ function Shell() {
           <div className="ml-auto flex items-center gap-2 text-sm text-slate-500">
             <span className="hidden sm:inline">Workspace:</span>
             <WorkspaceSwitcher />
+            <NotificationBell />
           </div>
         </header>
         <main className="mx-auto max-w-5xl px-4 py-6 md:px-8">

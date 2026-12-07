@@ -7,6 +7,7 @@ import { formatDay } from "../../lib/dates";
 import { passkeysSupported } from "../../lib/webauthn";
 import { useSession } from "../../session/session";
 import { deviceName } from "./device";
+import { PushSettings } from "./PushSettings";
 
 export default function Profile() {
   const { user } = useSession();
@@ -87,6 +88,8 @@ export default function Profile() {
           </ul>
         )}
       </Card>
+
+      <PushSettings />
 
       <div className="mt-6 space-y-3">
         <ErrorBox error={logout.error ?? deleteAccount.error} />
