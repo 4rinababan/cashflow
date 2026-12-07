@@ -102,6 +102,9 @@ func (s *PostgresTransactionStore) ListByWorkspace(ctx context.Context, workspac
 	if filter.CategoryID != "" {
 		where = append(where, "category_id = "+addArg(filter.CategoryID))
 	}
+	if filter.Direction != "" {
+		where = append(where, "direction = "+addArg(string(filter.Direction)))
+	}
 	if filter.From != nil {
 		where = append(where, "occurred_at >= "+addArg(*filter.From))
 	}

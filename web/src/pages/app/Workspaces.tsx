@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { workspacesApi } from "../../api/workspaces";
 import type { Member } from "../../api/schemas";
-import { Button, Card, Empty, ErrorBox, Field, Loading, Modal, PageTitle } from "../../components/ui";
+import { Button, Card, Empty, ErrorBox, Field, Loading, Modal, PageHeader } from "../../components/ui";
 import { normalizePhone } from "../../lib/phone";
 import { useSession } from "../../session/session";
 import { useWorkspace, workspacesKey } from "../../session/workspace";
@@ -76,7 +76,7 @@ export default function Workspaces() {
 
   return (
     <>
-      <PageTitle title="Workspace & anggota" />
+      <PageHeader title="Workspace & anggota" back="/app/profil" />
       {notice && (
         <p role="status" className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
           {notice}

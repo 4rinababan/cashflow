@@ -1,24 +1,17 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { reportsApi } from "../../api/reports";
-import { Card, Empty, ErrorBox, Loading, PageTitle, SelectField } from "../../components/ui";
-import { formatMonth, isoDate } from "../../lib/dates";
+import { Card, Empty, ErrorBox, Icon, Loading, PageHeader } from "../../components/ui";
+import { formatMonth, monthRange, shiftMonth } from "../../lib/dates";
 import { formatMoney } from "../../lib/money";
 import { useWorkspaceId } from "../../session/workspace";
+import { MonthSwitcher } from "./MonthSwitcher";
 import { keys } from "./queries";
-
-function lastMonths(count = 12) {
-  const now = new Date();
-  return Array.from({ length: count }, (_, i) => new Date(now.getFullYear(), now.getMonth() - i, 1));
-}
 
 export default function Reports() {
   const w = useWorkspaceId();
-  const months = lastMonths();
-  const [monthIndex, setMonthIndex] = useState(0);
-  const start = months[monthIndex]!;
-  const from = isoDate(start);
-  const to = isoDate(new Date(start.getFullYear(), start.getMonth() + 1, 0));
+  const [month, setMonth] = useState(() => shiftMonth(new Date(), 0));
+  const { from, to } = monthRange(month);
 
   const summary = useQuery({ queryKey: [...keys.reports(w), "summary", from, to], queryFn: () => reportsApi.summary(w, from, to) });
   const byCategory = useQuery({ queryKey: [...keys.reports(w), "byCategory", from, to], queryFn: () => reportsApi.byCategory(w, from, to) });
@@ -30,37 +23,44 @@ export default function Reports() {
 
   return (
     <>
-      <PageTitle title="Laporan" />
-      <div className="mb-4 max-w-xs">
-        <SelectField label="Bulan" value={monthIndex} onChange={(e) => setMonthIndex(Number(e.target.value))}>
-          {months.map((m, i) => (
-            <option key={i} value={i}>
-              {new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(m)}
-            </option>
-          ))}
-        </SelectField>
-      </div>
+      <PageHeader title="Laporan">
+        <MonthSwitcher month={month} onChange={setMonth} />
+      </PageHeader>
 
-      {summary.error ? (
-        <ErrorBox error={summary.error} onRetry={() => void summary.refetch()} />
-      ) : (
-        <div className="grid gap-4 sm:grid-cols-3">
-          {[
-            ["Pemasukan", summary.data?.incomeMinor, "text-income"],
-            ["Pengeluaran", summary.data?.expenseMinor, "text-expense"],
-            ["Selisih", summary.data?.netMinor, "text-navy"],
-          ].map(([label, value, color]) => (
-            <Card key={label as string}>
-              <p className="text-sm text-slate-500">{label as string}</p>
-              <p className={`mt-1 text-2xl font-bold ${color as string}`}>{value === undefined ? "…" : formatMoney(value as number)}</p>
-            </Card>
-          ))}
-        </div>
-      )}
+      <Card>
+        {summary.error ? (
+          <ErrorBox error={summary.error} onRetry={() => void summary.refetch()} />
+        ) : (
+          <>
+            <p className="text-sm text-slate-500">Selisih bulan ini</p>
+            <p className={`text-[1.65rem] font-extrabold ${(summary.data?.netMinor ?? 0) < 0 ? "text-expense" : "text-income"}`}>
+              {summary.data ? formatMoney(summary.data.netMinor) : "…"}
+            </p>
+            <div className="my-4 h-px bg-slate-100" />
+            <dl className="grid grid-cols-3 gap-3 text-sm">
+              <div>
+                <dt className="text-xs text-slate-500">Pemasukan</dt>
+                <dd className="truncate font-bold text-income">{summary.data ? formatMoney(summary.data.incomeMinor) : "…"}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">Pengeluaran</dt>
+                <dd className="truncate font-bold text-expense">{summary.data ? formatMoney(summary.data.expenseMinor) : "…"}</dd>
+              </div>
+              <div className="text-right">
+                <dt className="text-xs text-slate-500">Transaksi</dt>
+                <dd className="font-bold text-navy">{summary.data?.transactionCount ?? "…"}</dd>
+              </div>
+            </dl>
+          </>
+        )}
+      </Card>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Card>
-          <h2 className="mb-4 font-semibold text-navy">Pengeluaran per kategori</h2>
+          <h2 className="mb-4 flex items-center gap-2 font-semibold text-navy">
+            <Icon name="pieChart" className="text-xl text-brand" />
+            Pengeluaran per kategori
+          </h2>
           {byCategory.isLoading ? (
             <Loading />
           ) : byCategory.error ? (
@@ -85,7 +85,10 @@ export default function Reports() {
         </Card>
 
         <Card>
-          <h2 className="mb-1 font-semibold text-navy">Tren 6 bulan</h2>
+          <h2 className="mb-1 flex items-center gap-2 font-semibold text-navy">
+            <Icon name="insights" className="text-xl text-brand" />
+            Tren 6 bulan
+          </h2>
           <p className="mb-4 flex gap-4 text-xs text-slate-500">
             <span>
               <span className="mr-1 inline-block h-2 w-2 rounded-full bg-income" />
@@ -118,7 +121,7 @@ export default function Reports() {
                       title={`Pengeluaran ${formatMoney(p.expenseMinor)}`}
                     />
                   </div>
-                  <span className="text-[11px] text-slate-500">{formatMonth(p.month)}</span>
+                  <span className="whitespace-pre-line text-center text-[11px] leading-tight text-slate-500">{formatMonth(p.month).replace(" ", "\n")}</span>
                 </div>
               ))}
             </div>

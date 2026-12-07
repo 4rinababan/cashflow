@@ -19,16 +19,22 @@ Query, Tailwind. Online only; offline use is the Android app's job.
   in memory only; a reload gets a fresh one from the cookie.
 - Components never call `fetch`. They use the typed services in
   `src/api/` (`authApi`, `ledgerApi`, `reportsApi`, `workspacesApi`,
-  `passkeysApi`) through TanStack Query. `src/api/http.ts` owns the base
+  `passkeysApi`, `receiptsApi`) through TanStack Query. `src/api/http.ts` owns the base
   path, the bearer header, one shared refresh on 401, and error mapping.
-  Every response is parsed with zod (`src/api/schemas.ts`).
+  Every response is parsed with zod (`src/api/schemas.ts`). A `FormData`
+  body is sent as multipart (the receipt photo upload).
+- Receipt scan (`/app/scan`, `src/pages/app/Scan.tsx`): camera or gallery
+  picker, the photo is shrunk to a JPEG of at most 2000 px in the browser
+  (`src/lib/image.ts`), sent to `POST /receipts/scan`, and the AI draft opens
+  in the normal transaction form. Nothing is saved until the user presses
+  Simpan; the saved transaction carries the receipt photo.
 - Broadcasts from the admin (`src/pages/app/broadcasts.tsx`): a bell with an
   unread count in the header, the inbox at `/app/notifikasi`, and a popup for
   the newest unread one once per app load. Button links go through
   `ctaTarget` in `src/api/notifications.ts`: `/app/...` stays in the app,
   `https://` opens a new tab with `noopener`, anything else is dropped.
 - Web Push (`src/lib/push.ts`, `public/sw.js`): the user turns it on in
-  Profil. The service worker only shows notifications and opens
+  Notifikasi. The service worker only shows notifications and opens
   `/app/notifikasi` on click; it caches nothing. nginx serves `/sw.js` with
   `no-cache` so a new version is picked up at once.
 - The splash (`src/components/Splash.tsx`) shows the Ryuga Solusindo logo,
@@ -37,7 +43,20 @@ Query, Tailwind. Online only; offline use is the Android app's job.
 - Password fields use `PasswordField` (`src/components/ui.tsx`) with a
   show/hide eye button. `/lupa-password` resets a forgotten password with a
   `RESET <code>` WhatsApp message (the same wait screen as signup,
-  `src/pages/WhatsAppVerify.tsx`); Profil has a "Ganti kata sandi" card.
+  `src/pages/WhatsAppVerify.tsx`); the profile menu has "Ganti kata sandi".
+- Look: on phones (below Tailwind's `md`, 768 px) the app copies the Android
+  app: a blue gradient page header with a rounded bottom (`PageHeader` in
+  `src/components/ui.tsx`), a bottom bar Beranda · Transaksi · scan ·
+  Laporan · Akun with a raised round scan button, and the profile as a menu.
+  From `md` up the same pages sit beside a sidebar. Icons are Material Icons
+  Round (Apache-2.0), the Android app's icon font, self-hosted as
+  `public/fonts/material-icons-round.woff2` and subset to the glyphs listed
+  in `glyphs` in `src/components/ui.tsx`. To add an icon, add its code point
+  there and regenerate the subset from the Android app's
+  `Resources/Fonts/MaterialIconsRound-Regular.otf` with fonttools:
+  `pyftsubset MaterialIconsRound-Regular.otf --unicodes=<all code points>
+  --flavor=woff2 --layout-features='' --no-hinting
+  --output-file=public/fonts/material-icons-round.woff2`.
 - Passkeys use the browser's WebAuthn API (`src/lib/webauthn.ts`). The
   backend's RP ID is `catetin.online` and `WEBAUTHN_ORIGINS` must include
   `https://catetin.online`.
@@ -47,7 +66,7 @@ Query, Tailwind. Online only; offline use is the Android app's job.
 ```bash
 npm ci
 npm run dev          # http://localhost:5173, API proxied to CATETIN_API
-npm test             # vitest (lib + http client)
+npm test             # vitest (lib, http client, scan)
 npm run build        # typecheck + production build to dist/
 ```
 

@@ -47,13 +47,15 @@ export function hasAccessToken(): boolean {
 
 async function send(method: string, path: string, body: unknown, withAuth: boolean, signal?: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = { ...CLIENT_HEADER };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  // FormData (a file upload) sets its own multipart Content-Type and boundary.
+  const isForm = body instanceof FormData;
+  if (body !== undefined && !isForm) headers["Content-Type"] = "application/json";
   if (withAuth && accessToken) headers.Authorization = `Bearer ${accessToken}`;
   try {
     return await fetch(BASE + path, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
       credentials: "same-origin",
       signal,
     });
@@ -98,6 +100,7 @@ export function refreshSession(): Promise<AuthResult | null> {
 }
 
 export interface RequestOptions<T> {
+  /** JSON-encoded, except FormData, which is sent as multipart/form-data. */
   body?: unknown;
   schema?: z.ZodType<T>;
   /** Default true: send the access token and refresh once on 401. */

@@ -77,6 +77,16 @@ func TestPostgresTransactionStore_SourceReceiptAndDelete_Integration(t *testing.
 	if len(list) != 1 || !list[0].HasReceipt || list[0].Source != SourceWhatsApp {
 		t.Fatalf("list = %+v, want one whatsapp tx with receipt", list)
 	}
+	for _, tc := range []struct {
+		direction Direction
+		want      int
+	}{{DirectionExpense, 1}, {DirectionIncome, 0}} {
+		rows, total, err := store.ListByWorkspace(ctx, ws1, TransactionFilter{Direction: tc.direction, Limit: 10})
+		must(err)
+		if len(rows) != tc.want || total != tc.want {
+			t.Fatalf("direction %s: %d rows, total %d, want %d", tc.direction, len(rows), total, tc.want)
+		}
+	}
 
 	// Soft delete from the wrong workspace must neither delete nor un-attach.
 	if err := store.SoftDelete(ctx, ws2, tx.ID); !errors.Is(err, ErrNotFound) {

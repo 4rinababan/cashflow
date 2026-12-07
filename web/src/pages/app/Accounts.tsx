@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ledgerApi } from "../../api/ledger";
 import type { Account } from "../../api/schemas";
-import { Button, Card, Empty, ErrorBox, Loading, Modal, PageTitle } from "../../components/ui";
+import { Button, Card, Empty, ErrorBox, Loading, Icon, Modal, PageHeader, headerButtonClass } from "../../components/ui";
 import { formatMoney } from "../../lib/money";
 import { useWorkspaceId } from "../../session/workspace";
 import NameForm, { validName } from "./NameForm";
@@ -32,17 +32,21 @@ export default function Accounts() {
 
   return (
     <>
-      <PageTitle
+      <PageHeader
         title="Akun & dompet"
-        action={
-          <Button
+        back="/app/profil"
+        trailing={
+          <button
+            type="button"
+            className={headerButtonClass}
+            aria-label="Tambah akun"
             onClick={() => {
               save.reset();
               setEditing("new");
             }}
           >
-            + Akun
-          </Button>
+            <Icon name="add" />
+          </button>
         }
       />
       <Card>

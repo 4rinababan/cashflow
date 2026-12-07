@@ -48,15 +48,18 @@ type Transaction struct {
 }
 
 // TransactionFilter narrows ListByWorkspace. Zero values mean "no filter" for
-// AccountID/CategoryID/From/To; Limit/Offset are normalized by Service before
-// reaching the store.
+// AccountID/CategoryID/Direction/From/To; Limit/Offset are normalized by
+// Service before reaching the store.
 type TransactionFilter struct {
 	AccountID  string
 	CategoryID string
-	From       *time.Time
-	To         *time.Time
-	Limit      int
-	Offset     int
+	// Direction is "" (both) or a Valid direction; the handler rejects any
+	// other value before it gets here.
+	Direction Direction
+	From      *time.Time
+	To        *time.Time
+	Limit     int
+	Offset    int
 }
 
 // TransactionStore persists transactions, scoped by WorkspaceID like the

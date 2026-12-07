@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from "react";
+import { Link } from "react-router";
 import { userMessage } from "../lib/errors";
 
-type Variant = "primary" | "secondary" | "ghost" | "danger";
+type Variant = "primary" | "soft" | "secondary" | "ghost" | "danger";
 
 const variants: Record<Variant, string> = {
   primary: "bg-brand text-white hover:bg-brand-dark disabled:bg-brand/50",
+  soft: "bg-brand/10 text-brand-dark hover:bg-brand/15 disabled:opacity-50",
   secondary: "bg-white text-brand ring-1 ring-inset ring-brand/30 hover:bg-brand/5 disabled:opacity-50",
   ghost: "text-brand hover:bg-brand/5 disabled:opacity-50",
   danger: "bg-white text-red-600 ring-1 ring-inset ring-red-200 hover:bg-red-50 disabled:opacity-50",
@@ -157,11 +159,135 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
   );
 }
 
-export function PageTitle({ title, action }: { title: string; action?: ReactNode }) {
+// Material Icons Round code points, the same glyphs as the Android app
+// (Catetin.Mobile Services/Icons.cs). public/fonts/material-icons-round.woff2
+// is subset to exactly these; regenerate it when adding one (web/README.md).
+const glyphs = {
+  home: "",
+  receipt: "",
+  chart: "",
+  person: "",
+  scan: "",
+  add: "",
+  back: "",
+  income: "",
+  expense: "",
+  wallet: "",
+  category: "",
+  logout: "",
+  group: "",
+  chevronRight: "",
+  chevronLeft: "",
+  calendar: "",
+  camera: "",
+  gallery: "",
+  delete: "",
+  edit: "",
+  check: "",
+  error: "",
+  warning: "",
+  workspaces: "",
+  lock: "",
+  key: "",
+  bell: "",
+  close: "",
+  pieChart: "",
+  insights: "",
+  savings: "",
+} as const;
+
+export type IconName = keyof typeof glyphs;
+
+/** One Material Icons Round glyph; decorative, so name the control around it. */
+export function Icon({ name, className = "text-2xl" }: { name: IconName; className?: string }) {
   return (
-    <div className="mb-5 flex items-center justify-between gap-3">
-      <h1 className="text-2xl font-bold tracking-tight text-navy">{title}</h1>
-      {action}
+    <span aria-hidden="true" className={`icon ${className}`}>
+      {glyphs[name]}
+    </span>
+  );
+}
+
+/** Round translucent button on the blue header (plain on desktop, where the header is white). */
+export const headerButtonClass =
+  "relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/20 text-white transition hover:bg-white/30 md:bg-white md:text-navy md:ring-1 md:ring-slate-200 md:hover:bg-slate-50";
+
+/**
+ * The page header. On phones it is the app's blue gradient band with a
+ * rounded bottom edge, flush with the screen top; from md up it is a plain
+ * title row under the desktop top bar. overlap leaves room for a card that
+ * is pulled up over the band (the home balance card).
+ */
+export function PageHeader({
+  title,
+  eyebrow,
+  subtitle,
+  back,
+  leading,
+  trailing,
+  overlap = false,
+  children,
+}: {
+  title: string;
+  eyebrow?: string;
+  subtitle?: string;
+  back?: string;
+  leading?: ReactNode;
+  trailing?: ReactNode;
+  overlap?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <header
+      className={`-mx-4 mb-5 rounded-b-[28px] bg-linear-to-br from-brand-light to-brand-dark px-5 pt-[calc(env(safe-area-inset-top)+1.25rem)] text-white ${
+        overlap ? "pb-[5.25rem]" : "pb-6"
+      } md:mx-0 md:mb-6 md:rounded-none md:bg-none md:p-0 md:text-navy`}
+    >
+      <div className="flex items-center gap-3">
+        {back && (
+          <Link to={back} aria-label="Kembali" className={`${headerButtonClass} md:hidden`}>
+            <Icon name="back" />
+          </Link>
+        )}
+        {leading}
+        <div className="min-w-0 flex-1">
+          {eyebrow && <p className="text-[13px] text-white/85 md:text-sm md:text-slate-500">{eyebrow}</p>}
+          <h1 className="truncate text-xl font-bold md:text-2xl md:tracking-tight">{title}</h1>
+          {subtitle && <p className="truncate text-[13px] text-white/85 md:text-sm md:text-slate-500">{subtitle}</p>}
+        </div>
+        {trailing}
+      </div>
+      {children && <div className="mt-4">{children}</div>}
+    </header>
+  );
+}
+
+/** A row of pill toggles (one selected), like the filter chips in the app. */
+export function Pills<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: readonly { value: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex gap-2 overflow-x-auto">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          aria-pressed={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={`shrink-0 rounded-full px-4 py-1.5 text-sm font-semibold transition ${
+            value === o.value ? "bg-brand text-white shadow-sm" : "bg-white text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-50"
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
     </div>
   );
 }

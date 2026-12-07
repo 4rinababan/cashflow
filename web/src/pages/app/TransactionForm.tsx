@@ -9,19 +9,45 @@ import { minorToInput, parseAmountToMinor } from "../../lib/money";
 import { useWorkspaceId } from "../../session/workspace";
 import { keys, useAccounts, useCategories } from "./queries";
 
-/** Create or edit one transaction; existing === undefined means create. */
-export default function TransactionForm({ existing, onDone }: { existing?: Transaction; onDone: () => void }) {
+/** Starting values for a new transaction (a scanned receipt, or "+ Pemasukan"). */
+export interface TransactionPrefill {
+  direction?: Direction;
+  amountMinor?: number;
+  occurredAt?: string; // YYYY-MM-DD
+  note?: string;
+  categoryId?: string;
+  receiptPhotoId?: string;
+}
+
+/**
+ * Create or edit one transaction; existing === undefined means create,
+ * starting from prefill when given. Nothing is saved until the user submits.
+ */
+export default function TransactionForm({
+  existing,
+  prefill,
+  onDone,
+  onSaved,
+}: {
+  existing?: Transaction;
+  prefill?: TransactionPrefill;
+  /** Called when the form closes: after saving, or on Batal. */
+  onDone: () => void;
+  /** Called only after a successful save, before onDone. */
+  onSaved?: () => void;
+}) {
   const w = useWorkspaceId();
   const queryClient = useQueryClient();
   const accounts = useAccounts();
   const categories = useCategories();
 
-  const [direction, setDirection] = useState<Direction>(existing?.direction ?? "expense");
-  const [amount, setAmount] = useState(existing ? minorToInput(existing.amountMinor) : "");
+  const [direction, setDirection] = useState<Direction>(existing?.direction ?? prefill?.direction ?? "expense");
+  const startMinor = existing?.amountMinor ?? prefill?.amountMinor;
+  const [amount, setAmount] = useState(startMinor ? minorToInput(startMinor) : "");
   const [accountId, setAccountId] = useState(existing?.accountId ?? "");
-  const [categoryId, setCategoryId] = useState(existing?.categoryId ?? "");
-  const [occurredAt, setOccurredAt] = useState(existing?.occurredAt.slice(0, 10) ?? isoDate(new Date()));
-  const [note, setNote] = useState(existing?.note ?? "");
+  const [categoryId, setCategoryId] = useState(existing?.categoryId ?? prefill?.categoryId ?? "");
+  const [occurredAt, setOccurredAt] = useState(existing?.occurredAt.slice(0, 10) ?? prefill?.occurredAt ?? isoDate(new Date()));
+  const [note, setNote] = useState(existing?.note ?? prefill?.note ?? "");
 
   const activeAccounts = (accounts.data ?? []).filter((a) => !a.archived || a.id === existing?.accountId);
   const kindCategories = (categories.data ?? []).filter((c) => c.kind === direction && (!c.archived || c.id === existing?.categoryId));
@@ -37,7 +63,9 @@ export default function TransactionForm({ existing, onDone }: { existing?: Trans
       if (!/^\d{4}-\d{2}-\d{2}$/.test(occurredAt)) throw new ValidationError("Tanggal tidak valid.");
       if (note.length > 500) throw new ValidationError("Catatan maksimal 500 karakter.");
       const input = { accountId: account, categoryId: category, direction, amountMinor, occurredAt, note: note.trim() };
-      return existing ? ledgerApi.updateTransaction(w, existing.id, input) : ledgerApi.createTransaction(w, input);
+      return existing
+        ? ledgerApi.updateTransaction(w, existing.id, input)
+        : ledgerApi.createTransaction(w, { ...input, receiptPhotoId: prefill?.receiptPhotoId });
     },
     onSuccess: async () => {
       await Promise.all([
@@ -45,6 +73,7 @@ export default function TransactionForm({ existing, onDone }: { existing?: Trans
         queryClient.invalidateQueries({ queryKey: keys.accounts(w) }),
         queryClient.invalidateQueries({ queryKey: keys.reports(w) }),
       ]);
+      onSaved?.();
       onDone();
     },
   });

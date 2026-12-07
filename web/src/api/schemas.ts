@@ -162,3 +162,19 @@ export const notificationSchema = z.object({
   read: z.boolean(),
 });
 export type Notification = z.infer<typeof notificationSchema>;
+
+/** What AI receipt scanning read from a photo; a suggestion, never saved by itself. */
+export const receiptDraftSchema = z.object({
+  merchant: z.string(),
+  occurredAt: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable(),
+  currency: z.string(),
+  totalMinor: z.number().int().nonnegative(),
+  categoryGuess: z.string(),
+  lineItems: z.array(z.object({ description: z.string(), amountMinor: z.number().int() })),
+  confidence: z.number(),
+  receiptPhotoId: z.string().optional(),
+});
+export type ReceiptDraft = z.infer<typeof receiptDraftSchema>;

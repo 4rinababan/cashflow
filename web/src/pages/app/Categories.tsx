@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ledgerApi } from "../../api/ledger";
 import type { Category, Direction } from "../../api/schemas";
-import { Button, Card, Empty, ErrorBox, Loading, Modal, PageTitle } from "../../components/ui";
+import { Button, Card, Empty, ErrorBox, Loading, Modal, PageHeader } from "../../components/ui";
 import { useWorkspaceId } from "../../session/workspace";
 import NameForm, { validName } from "./NameForm";
 import { keys, useCategories } from "./queries";
@@ -71,7 +71,7 @@ export default function Categories() {
 
   return (
     <>
-      <PageTitle title="Kategori" />
+      <PageHeader title="Kategori" back="/app/profil" />
       {categories.isLoading ? (
         <Loading />
       ) : categories.error ? (

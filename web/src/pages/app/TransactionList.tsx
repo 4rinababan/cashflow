@@ -1,4 +1,5 @@
 import type { Account, Category, Transaction } from "../../api/schemas";
+import { Icon } from "../../components/ui";
 import { formatDay } from "../../lib/dates";
 import { formatMoney } from "../../lib/money";
 
@@ -22,10 +23,9 @@ export default function TransactionList({
         const content = (
           <>
             <span
-              aria-hidden="true"
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-lg ${income ? "bg-emerald-50" : "bg-red-50"}`}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${income ? "bg-income/10 text-income" : "bg-expense/10 text-expense"}`}
             >
-              {income ? "↓" : "↑"}
+              <Icon name={income ? "income" : "expense"} className="text-xl" />
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate font-medium text-slate-800">{t.note || categoryName.get(t.categoryId) || "Transaksi"}</span>

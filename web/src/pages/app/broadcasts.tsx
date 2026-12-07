@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { ctaTarget, imageSrc, notificationsApi } from "../../api/notifications";
 import type { Notification } from "../../api/schemas";
-import { Button, Modal } from "../../components/ui";
+import { Button, Icon, Modal, headerButtonClass } from "../../components/ui";
 import { useSession } from "../../session/session";
 
 // Broadcasts from the Catetin team: the bell in the header, the popup for
@@ -43,13 +43,10 @@ export function NotificationBell() {
   const unread = list.data?.unread ?? 0;
   const label = unread > 0 ? `Notifikasi, ${unread} belum dibaca` : "Notifikasi";
   return (
-    <Link to="/app/notifikasi" aria-label={label} className="relative rounded-full p-2 text-slate-600 hover:bg-slate-100">
-      <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
-        <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
-      </svg>
+    <Link to="/app/notifikasi" aria-label={label} className={headerButtonClass}>
+      <Icon name="bell" />
       {unread > 0 && (
-        <span className="absolute -right-0.5 -top-0.5 min-w-[1.1rem] rounded-full bg-expense px-1 text-center text-[10px] font-bold leading-[1.1rem] text-white">
+        <span className="absolute -right-0.5 -top-0.5 min-w-[1.15rem] rounded-full bg-expense px-1 text-center text-[10px] font-bold leading-[1.15rem] text-white">
           {unread > 9 ? "9+" : unread}
         </span>
       )}

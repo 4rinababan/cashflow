@@ -1,6 +1,7 @@
-import { Button, Card, Empty, ErrorBox, Loading, PageTitle } from "../../components/ui";
+import { Button, Card, Empty, ErrorBox, Loading, PageHeader } from "../../components/ui";
 import { formatDay } from "../../lib/dates";
 import { CtaButton, NotificationImage, useMarkAllRead, useMarkRead, useNotifications } from "./broadcasts";
+import { PushSettings } from "./PushSettings";
 
 export default function Notifications() {
   const list = useNotifications();
@@ -11,16 +12,25 @@ export default function Notifications() {
 
   return (
     <>
-      <PageTitle
+      <PageHeader
         title="Notifikasi"
-        action={
+        back="/app"
+        trailing={
           unread > 0 && (
-            <Button variant="secondary" busy={markAll.isPending} onClick={() => markAll.mutate()}>
+            <button
+              type="button"
+              disabled={markAll.isPending}
+              onClick={() => markAll.mutate()}
+              className="shrink-0 rounded-full bg-white/20 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/30 disabled:opacity-60 md:bg-brand/10 md:text-sm md:text-brand-dark md:hover:bg-brand/15"
+            >
               Tandai semua dibaca
-            </Button>
+            </button>
           )
         }
       />
+      <div className="mb-4">
+        <PushSettings />
+      </div>
       <ErrorBox error={markAll.error ?? markRead.error} />
       {list.isLoading ? (
         <Loading />

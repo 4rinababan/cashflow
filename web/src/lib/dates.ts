@@ -25,3 +25,15 @@ export function formatMonth(yearMonth: string): string {
   const [y, m] = yearMonth.split("-").map(Number);
   return monthFormat.format(new Date(y!, m! - 1, 1));
 }
+
+const longMonthFormat = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" });
+
+/** First day of the month n months after d's month (n may be negative). */
+export function shiftMonth(d: Date, n: number): Date {
+  return new Date(d.getFullYear(), d.getMonth() + n, 1);
+}
+
+/** "Desember 2026". */
+export function formatMonthLong(d: Date): string {
+  return longMonthFormat.format(d);
+}

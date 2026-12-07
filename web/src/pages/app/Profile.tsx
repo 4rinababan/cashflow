@@ -1,102 +1,79 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router";
+import { useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { useMutation } from "@tanstack/react-query";
 import { authApi } from "../../api/auth";
-import { passkeysApi } from "../../api/passkeys";
-import { Button, Card, ErrorBox, Loading, PageTitle } from "../../components/ui";
-import { formatDay } from "../../lib/dates";
-import { passkeysSupported } from "../../lib/webauthn";
+import { Button, ErrorBox, Icon, Modal, PageHeader, type IconName } from "../../components/ui";
 import { useSession } from "../../session/session";
-import { deviceName } from "./device";
+import { useWorkspace } from "../../session/workspace";
 import { ChangePassword } from "./ChangePassword";
-import { PushSettings } from "./PushSettings";
+import { Passkeys } from "./Passkeys";
 
+function MenuRow({ icon, title, caption, to, onClick }: { icon: IconName; title: string; caption?: string; to?: string; onClick?: () => void }) {
+  const body = (
+    <>
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand/10 text-brand">
+        <Icon name={icon} className="text-xl" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-semibold text-slate-800">{title}</span>
+        {caption && <span className="block truncate text-xs text-slate-500">{caption}</span>}
+      </span>
+      <Icon name="chevronRight" className="text-2xl text-slate-400" />
+    </>
+  );
+  const cls = "flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-slate-50";
+  return (
+    <li>
+      {to ? (
+        <Link to={to} className={cls}>
+          {body}
+        </Link>
+      ) : (
+        <button type="button" onClick={onClick} className={cls}>
+          {body}
+        </button>
+      )}
+    </li>
+  );
+}
+
+/** The "Akun" tab: who is signed in, then a menu like the Android profile screen. */
 export default function Profile() {
   const { user } = useSession();
+  const { current } = useWorkspace();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const passkeys = useQuery({ queryKey: ["passkeys", user?.id], queryFn: passkeysApi.list });
+  const [sheet, setSheet] = useState<"password" | "passkey" | null>(null);
 
-  const add = useMutation({
-    mutationFn: () => passkeysApi.add(deviceName()),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["passkeys"] }),
-  });
-  const remove = useMutation({
-    mutationFn: passkeysApi.remove,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["passkeys"] }),
-  });
   const logout = useMutation({ mutationFn: authApi.logout, onSettled: () => navigate("/masuk", { replace: true }) });
   const deleteAccount = useMutation({ mutationFn: authApi.deleteAccount, onSuccess: () => navigate("/", { replace: true }) });
+  const contact = [user?.phone, user?.email].filter(Boolean).join(" · ");
 
   return (
     <>
-      <PageTitle title="Profil" />
-      <Card>
-        <div className="flex items-center gap-4">
-          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-brand/10 text-xl font-bold text-brand">
+      <PageHeader
+        title={user?.displayName ?? ""}
+        subtitle={contact}
+        leading={
+          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-white text-2xl font-bold text-brand md:bg-brand/10">
             {user?.displayName.slice(0, 1).toUpperCase()}
           </span>
-          <div className="min-w-0">
-            <p className="truncate text-lg font-semibold text-navy">{user?.displayName}</p>
-            <p className="truncate text-sm text-slate-500">
-              {user?.phone}
-              {user?.email ? ` · ${user.email}` : ""}
-            </p>
-          </div>
-        </div>
-      </Card>
+        }
+      />
 
-      <Card className="mt-6">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <div>
-            <h2 className="font-semibold text-navy">Passkey</h2>
-            <p className="text-sm text-slate-500">Masuk dengan sidik jari, wajah, atau PIN perangkat, tanpa kata sandi.</p>
-          </div>
-          {passkeysSupported() && (
-            <Button variant="secondary" busy={add.isPending} onClick={() => add.mutate()}>
-              + Passkey
-            </Button>
-          )}
-        </div>
-        <ErrorBox error={add.error ?? remove.error} />
-        {passkeys.isLoading ? (
-          <Loading />
-        ) : passkeys.error ? (
-          <ErrorBox error={passkeys.error} onRetry={() => void passkeys.refetch()} />
-        ) : (passkeys.data ?? []).length === 0 ? (
-          <p className="py-3 text-sm text-slate-500">Belum ada passkey.</p>
-        ) : (
-          <ul className="divide-y divide-slate-100">
-            {(passkeys.data ?? []).map((p) => (
-              <li key={p.id} className="flex items-center gap-3 py-3">
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium text-slate-800">{p.name}</span>
-                  <span className="text-xs text-slate-500">
-                    Dibuat {formatDay(p.createdAt)}
-                    {p.lastUsedAt ? ` · terakhir dipakai ${formatDay(p.lastUsedAt)}` : ""}
-                  </span>
-                </span>
-                <Button
-                  variant="ghost"
-                  busy={remove.isPending && remove.variables === p.id}
-                  onClick={() => {
-                    if (window.confirm(`Hapus passkey "${p.name}"?`)) remove.mutate(p.id);
-                  }}
-                >
-                  Hapus
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
-
-      <ChangePassword />
-
-      <PushSettings />
+      <ul className="divide-y divide-slate-100 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-slate-200/70">
+        <MenuRow icon="workspaces" title="Workspace & anggota" caption={current?.name} to="/app/workspace" />
+        <MenuRow icon="wallet" title="Akun & dompet" to="/app/akun" />
+        <MenuRow icon="category" title="Kategori" to="/app/kategori" />
+        <MenuRow icon="scan" title="Scan struk" to="/app/scan" />
+        <MenuRow icon="bell" title="Notifikasi" to="/app/notifikasi" />
+        <MenuRow icon="lock" title="Ganti kata sandi" onClick={() => setSheet("password")} />
+        <MenuRow icon="key" title="Passkey" caption="Masuk dengan sidik jari atau kunci layar" onClick={() => setSheet("passkey")} />
+      </ul>
 
       <div className="mt-6 space-y-3">
         <ErrorBox error={logout.error ?? deleteAccount.error} />
-        <Button variant="secondary" className="w-full" busy={logout.isPending} onClick={() => logout.mutate()}>
+        <Button variant="soft" className="w-full" busy={logout.isPending} onClick={() => logout.mutate()}>
+          <Icon name="logout" className="text-lg" />
           Keluar
         </Button>
         <Button
@@ -113,6 +90,13 @@ export default function Profile() {
           Hapus akun
         </Button>
       </div>
+
+      <Modal open={sheet === "password"} title="Ganti kata sandi" onClose={() => setSheet(null)}>
+        <ChangePassword />
+      </Modal>
+      <Modal open={sheet === "passkey"} title="Passkey" onClose={() => setSheet(null)}>
+        <Passkeys />
+      </Modal>
     </>
   );
 }

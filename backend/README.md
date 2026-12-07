@@ -157,7 +157,8 @@ DELETE /categories/{id}                                                -> 204, o
 
 POST   /transactions          {accountId, categoryId, direction,
                                 amountMinor, currency, occurredAt (YYYY-MM-DD), note?} -> 201 transaction
-GET    /transactions          ?accountId=&categoryId=&from=&to=&limit=&offset= -> 200 {items, total, limit, offset}
+GET    /transactions          ?accountId=&categoryId=&direction=&from=&to=&limit=&offset= -> 200 {items, total, limit, offset}
+                              (direction: income | expense, anything else is 400)
 GET    /transactions/{id}                                              -> 200 transaction
 PATCH  /transactions/{id}     any of the create fields, partial        -> 200 transaction
 DELETE /transactions/{id}                                              -> 204 (soft delete; excluded from balance/lists after)

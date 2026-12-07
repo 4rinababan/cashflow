@@ -379,6 +379,44 @@ func TestService_ListTransactions_FiltersByAccountAndPaginates(t *testing.T) {
 	}
 }
 
+func TestService_ListTransactions_FiltersByDirection(t *testing.T) {
+	svc := newTestService()
+	ctx := context.Background()
+	cash, _ := svc.CreateAccount(ctx, "user-1", "user-1", "Cash", "IDR")
+	food, _ := svc.CreateCategory(ctx, "user-1", "user-1", "Food", DirectionExpense)
+	salary, _ := svc.CreateCategory(ctx, "user-1", "user-1", "Salary", DirectionIncome)
+	seed := []struct {
+		category  Category
+		direction Direction
+	}{{food, DirectionExpense}, {food, DirectionExpense}, {salary, DirectionIncome}}
+	for _, s := range seed {
+		if _, err := svc.CreateTransaction(ctx, "user-1", "user-1", CreateTransactionInput{
+			AccountID: cash.ID, CategoryID: s.category.ID, Direction: s.direction,
+			AmountMinor: 1000, Currency: "IDR", OccurredAt: mustDate(t, "2026-01-01"),
+		}); err != nil {
+			t.Fatalf("seed transaction: %v", err)
+		}
+	}
+
+	for _, tc := range []struct {
+		direction Direction
+		want      int
+	}{{"", 3}, {DirectionExpense, 2}, {DirectionIncome, 1}} {
+		items, total, err := svc.ListTransactions(ctx, "user-1", TransactionFilter{Direction: tc.direction})
+		if err != nil {
+			t.Fatalf("ListTransactions(%q) error = %v", tc.direction, err)
+		}
+		if total != tc.want || len(items) != tc.want {
+			t.Errorf("direction %q: total = %d, len(items) = %d, want %d", tc.direction, total, len(items), tc.want)
+		}
+		for _, it := range items {
+			if tc.direction != "" && it.Direction != tc.direction {
+				t.Errorf("direction %q: got item with direction %q", tc.direction, it.Direction)
+			}
+		}
+	}
+}
+
 func TestService_DeleteTransaction_IsASoftDelete(t *testing.T) {
 	svc := newTestService()
 	ctx := context.Background()

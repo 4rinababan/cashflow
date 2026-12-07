@@ -17,6 +17,7 @@ const ws = (workspaceId: string) => `/workspaces/${seg(workspaceId)}`;
 export interface TransactionQuery {
   accountId?: string;
   categoryId?: string;
+  direction?: Direction;
   from?: string; // YYYY-MM-DD
   to?: string;
   limit: number;
@@ -49,11 +50,13 @@ export const ledgerApi = {
     const params = new URLSearchParams({ limit: String(q.limit), offset: String(q.offset) });
     if (q.accountId) params.set("accountId", q.accountId);
     if (q.categoryId) params.set("categoryId", q.categoryId);
+    if (q.direction) params.set("direction", q.direction);
     if (q.from) params.set("from", q.from);
     if (q.to) params.set("to", q.to);
     return request("GET", `${ws(w)}/transactions?${params}`, { schema: transactionPageSchema });
   },
-  createTransaction: (w: string, input: TransactionInput): Promise<Transaction> =>
+  /** receiptPhotoId attaches the photo of a scanned receipt (from receiptsApi.scan). */
+  createTransaction: (w: string, input: TransactionInput & { receiptPhotoId?: string }): Promise<Transaction> =>
     request("POST", `${ws(w)}/transactions`, { body: { ...input, currency: "IDR" }, schema: transactionSchema }),
   updateTransaction: (w: string, id: string, input: TransactionInput): Promise<Transaction> =>
     request("PATCH", `${ws(w)}/transactions/${seg(id)}`, { body: input, schema: transactionSchema }),

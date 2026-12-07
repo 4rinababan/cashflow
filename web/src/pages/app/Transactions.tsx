@@ -1,41 +1,44 @@
 import { useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ledgerApi } from "../../api/ledger";
-import type { Transaction } from "../../api/schemas";
-import { Button, Card, Empty, ErrorBox, Loading, Modal, PageTitle, SelectField } from "../../components/ui";
-import { isoDate } from "../../lib/dates";
+import type { Direction, Transaction } from "../../api/schemas";
+import { Button, Card, Empty, ErrorBox, Icon, Loading, Modal, PageHeader, Pills, SelectField, headerButtonClass } from "../../components/ui";
+import { monthRange, shiftMonth } from "../../lib/dates";
 import { useWorkspaceId } from "../../session/workspace";
+import { MonthSwitcher } from "./MonthSwitcher";
 import { keys, useAccounts, useCategories } from "./queries";
 import TransactionForm from "./TransactionForm";
 import TransactionList from "./TransactionList";
 
 const PAGE = 50;
 
-function monthOptions(count = 12) {
-  const now = new Date();
-  return Array.from({ length: count }, (_, i) => {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    return {
-      value: isoDate(d).slice(0, 7),
-      label: new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(d),
-      from: isoDate(d),
-      to: isoDate(new Date(d.getFullYear(), d.getMonth() + 1, 0)),
-    };
-  });
-}
+type DirectionFilter = "all" | Direction;
+const directionOptions = [
+  { value: "all", label: "Semua" },
+  { value: "expense", label: "Pengeluaran" },
+  { value: "income", label: "Pemasukan" },
+] as const;
 
 export default function Transactions() {
   const w = useWorkspaceId();
   const queryClient = useQueryClient();
-  const months = monthOptions();
-  const [month, setMonth] = useState("");
+  const [month, setMonth] = useState(() => shiftMonth(new Date(), 0));
+  const [direction, setDirection] = useState<DirectionFilter>("all");
   const [accountId, setAccountId] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [offset, setOffset] = useState(0);
   const [editing, setEditing] = useState<Transaction | "new" | null>(null);
 
-  const range = months.find((m) => m.value === month);
-  const query = { accountId: accountId || undefined, categoryId: categoryId || undefined, from: range?.from, to: range?.to, limit: PAGE, offset };
+  const { from, to } = monthRange(month);
+  const query = {
+    accountId: accountId || undefined,
+    categoryId: categoryId || undefined,
+    direction: direction === "all" ? undefined : direction,
+    from,
+    to,
+    limit: PAGE,
+    offset,
+  };
   const list = useQuery({
     queryKey: [...keys.transactions(w), query],
     queryFn: () => ledgerApi.transactions(w, query),
@@ -56,26 +59,33 @@ export default function Transactions() {
     },
   });
 
-  const filter = (setter: (v: string) => void) => (e: React.ChangeEvent<HTMLSelectElement>) => {
-    setter(e.target.value);
-    setOffset(0);
-  };
+  // Any filter change starts again from the first page.
+  const reset =
+    <T,>(setter: (v: T) => void) =>
+    (value: T) => {
+      setter(value);
+      setOffset(0);
+    };
   const total = list.data?.total ?? 0;
 
   return (
     <>
-      <PageTitle title="Transaksi" action={<Button onClick={() => setEditing("new")}>+ Transaksi</Button>} />
-      <Card>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <SelectField label="Bulan" value={month} onChange={filter(setMonth)}>
-            <option value="">Semua waktu</option>
-            {months.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </SelectField>
-          <SelectField label="Akun" value={accountId} onChange={filter(setAccountId)}>
+      <PageHeader
+        title="Transaksi"
+        trailing={
+          <button type="button" className={headerButtonClass} aria-label="Tambah transaksi" onClick={() => setEditing("new")}>
+            <Icon name="add" />
+          </button>
+        }
+      >
+        <MonthSwitcher month={month} onChange={reset(setMonth)} />
+      </PageHeader>
+
+      <Pills label="Jenis transaksi" options={directionOptions} value={direction} onChange={reset(setDirection)} />
+
+      <Card className="mt-4">
+        <div className="grid grid-cols-2 gap-3">
+          <SelectField label="Akun" value={accountId} onChange={(e) => reset(setAccountId)(e.target.value)}>
             <option value="">Semua akun</option>
             {(accounts.data ?? []).map((a) => (
               <option key={a.id} value={a.id}>
@@ -83,7 +93,7 @@ export default function Transactions() {
               </option>
             ))}
           </SelectField>
-          <SelectField label="Kategori" value={categoryId} onChange={filter(setCategoryId)}>
+          <SelectField label="Kategori" value={categoryId} onChange={(e) => reset(setCategoryId)(e.target.value)}>
             <option value="">Semua kategori</option>
             {(categories.data ?? []).map((c) => (
               <option key={c.id} value={c.id}>
@@ -116,7 +126,7 @@ export default function Transactions() {
               </div>
             </>
           ) : (
-            <Empty title="Tidak ada transaksi">{month || accountId || categoryId ? "Coba ubah filter." : "Catat transaksi pertama Anda."}</Empty>
+            <Empty title="Tidak ada transaksi">{direction !== "all" || accountId || categoryId ? "Coba ubah filter." : "Belum ada transaksi di bulan ini."}</Empty>
           )}
         </div>
       </Card>

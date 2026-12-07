@@ -2,12 +2,12 @@ import { useState, type FormEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { authApi } from "../../api/auth";
 import { ApiError } from "../../api/http";
-import { Button, Card, ErrorBox, PasswordField } from "../../components/ui";
+import { Button, ErrorBox, PasswordField } from "../../components/ui";
 import { ValidationError } from "../../lib/errors";
 
 const empty = { current: "", next: "", confirm: "" };
 
-/** Profile card: change the password; every other device is signed out. */
+/** Change the password (opened from the profile menu); every other device is signed out. */
 export function ChangePassword() {
   const [form, setForm] = useState(empty);
   const change = useMutation({
@@ -35,8 +35,7 @@ export function ChangePassword() {
   };
 
   return (
-    <Card className="mt-6">
-      <h2 className="font-semibold text-navy">Ganti kata sandi</h2>
+    <>
       <p className="mb-4 text-sm text-slate-500">Perangkat lain yang masuk ke akun ini akan keluar otomatis.</p>
       <form onSubmit={submit} className="space-y-4" noValidate>
         <PasswordField label="Kata sandi saat ini" value={form.current} onChange={set("current")} autoComplete="current-password" required />
@@ -52,6 +51,6 @@ export function ChangePassword() {
           Simpan kata sandi
         </Button>
       </form>
-    </Card>
+    </>
   );
 }

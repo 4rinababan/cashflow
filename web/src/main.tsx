@@ -34,6 +34,7 @@ const router = createBrowserRouter([
     children: [
       { index: true, lazy: async () => ({ Component: (await import("./pages/app/Dashboard")).default }) },
       { path: "transaksi", lazy: async () => ({ Component: (await import("./pages/app/Transactions")).default }) },
+      { path: "scan", lazy: async () => ({ Component: (await import("./pages/app/Scan")).default }) },
       { path: "laporan", lazy: async () => ({ Component: (await import("./pages/app/Reports")).default }) },
       { path: "akun", lazy: async () => ({ Component: (await import("./pages/app/Accounts")).default }) },
       { path: "kategori", lazy: async () => ({ Component: (await import("./pages/app/Categories")).default }) },

@@ -404,6 +404,14 @@ func ListTransactionsHandler(svc *Service) http.HandlerFunc {
 			AccountID:  q.Get("accountId"),
 			CategoryID: q.Get("categoryId"),
 		}
+		if raw := q.Get("direction"); raw != "" {
+			d := Direction(raw)
+			if !d.Valid() {
+				respondJSON(w, http.StatusBadRequest, errorBody("direction must be income or expense"))
+				return
+			}
+			filter.Direction = d
+		}
 		if raw := q.Get("from"); raw != "" {
 			parsed, err := time.Parse(dateLayout, raw)
 			if err != nil {

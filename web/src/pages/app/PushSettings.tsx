@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, ErrorBox } from "../../components/ui";
 import { currentSubscription, disablePush, enablePush, pushSupported } from "../../lib/push";
 
-/** Profile card: turn browser push notifications on or off for this device. */
+/** Notifications page card: turn browser push notifications on or off for this device. */
 export function PushSettings() {
   const queryClient = useQueryClient();
   const supported = pushSupported();
@@ -19,7 +19,7 @@ export function PushSettings() {
   const on = state.data === true;
 
   return (
-    <Card className="mt-6">
+    <Card>
       <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="font-semibold text-navy">Notifikasi di perangkat ini</h2>

@@ -263,6 +263,9 @@ func (s *memoryTransactionStore) ListByWorkspace(_ context.Context, workspaceID 
 		if filter.CategoryID != "" && t.CategoryID != filter.CategoryID {
 			continue
 		}
+		if filter.Direction != "" && t.Direction != filter.Direction {
+			continue
+		}
 		if filter.From != nil && t.OccurredAt.Before(*filter.From) {
 			continue
 		}
